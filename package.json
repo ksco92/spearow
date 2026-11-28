@@ -29,6 +29,7 @@
     "max-lint": "bin/max-lint.js"
   },
   "files": [
+    "bin/import-esm.js",
     "bin/max-lint.js",
     "bin/run-jest.js",
     "dist/**/*.js",
@@ -41,7 +42,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "jest",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
     "clean": "rm -rf dist coverage"
   },
   "dependencies": {
