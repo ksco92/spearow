@@ -1,0 +1,67 @@
+{
+  "name": "max-lint",
+  "version": "0.1.0",
+  "description": "One command that runs ESLint, TypeScript type-checking, and Jest with a single shared configuration.",
+  "license": "MIT",
+  "author": "Rodrigo Carvajal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ksco92/spearow.git"
+  },
+  "homepage": "https://github.com/ksco92/spearow#readme",
+  "bugs": {
+    "url": "https://github.com/ksco92/spearow/issues"
+  },
+  "keywords": [
+    "lint",
+    "linter",
+    "typescript",
+    "eslint",
+    "jest",
+    "coverage"
+  ],
+  "engines": {
+    "node": ">=22.14"
+  },
+  "main": "dist/cli.js",
+  "types": "dist/cli.d.ts",
+  "bin": {
+    "max-lint": "bin/max-lint.js"
+  },
+  "files": [
+    "bin/max-lint.js",
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "jest",
+    "clean": "rm -rf dist coverage"
+  },
+  "dependencies": {
+    "@eslint-react/eslint-plugin": "5.30.7",
+    "@eslint/js": "10.0.1",
+    "@types/jest": "30.0.0",
+    "@typescript-eslint/eslint-plugin": "8.74.0",
+    "@typescript-eslint/parser": "8.74.0",
+    "eslint": "10.16.0",
+    "eslint-import-resolver-typescript": "4.4.5",
+    "eslint-plugin-import-x": "4.18.1",
+    "eslint-plugin-jest": "29.17.2",
+    "eslint-plugin-jsdoc": "65.6.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "jest": "30.5.2",
+    "jest-environment-jsdom": "30.5.2",
+    "ts-jest": "29.4.15",
+    "typescript": "6.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11"
+  }
+}
