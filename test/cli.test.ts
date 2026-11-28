@@ -8,7 +8,6 @@ import {
 } from '../src/cli';
 import { ConfigError } from '../src/config';
 import { runLint } from '../src/lint';
-import { runTests } from '../src/test-step';
 import {
     cleanupTempDirs,
     createTempDir,
@@ -435,12 +434,9 @@ describe('placeholder runners and bin entry point', () => {
         perFileIgnores: {},
     };
 
-    it('default lint and test placeholders reject clearly until implemented', async () => {
+    it('default lint placeholder rejects clearly until implemented', async () => {
         await expect(runLint(sampleConfig, process.cwd(), false)).rejects.toThrow(
             'lint runner is not implemented yet',
-        );
-        await expect(runTests(sampleConfig, process.cwd())).rejects.toThrow(
-            'test runner is not implemented yet',
         );
     });
 
