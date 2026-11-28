@@ -15,9 +15,11 @@ import {
     runLint,
 } from '../src/lint';
 import {
-    captureOutput,
     cleanupTempDirs,
+    createTempDir,
     createTempProject,
+    makeConfig,
+    withCapturedStdio,
 } from './helpers';
 
 jest.setTimeout(20000);
@@ -50,19 +52,12 @@ const DEFAULT_TSCONFIG = {
 
 const REACT_TSCONFIG = {
     compilerOptions: {
-        target: 'ES2022',
-        module: 'ESNext',
-        moduleResolution: 'bundler',
+        ...DEFAULT_TSCONFIG.compilerOptions,
         lib: [
             'ES2022',
             'DOM',
         ],
         jsx: 'react',
-        strict: true,
-        noImplicitAny: true,
-        strictNullChecks: true,
-        noImplicitReturns: true,
-        noEmit: true,
     },
     include: [
         'src/**/*.ts',
@@ -92,6 +87,7 @@ const REACT_SHIM_DTS = [
     '    }',
     '    export function createElement(type: unknown, props: unknown, ...children: unknown[]): ReactElement;',
     '    export function useState<T>(initial: T): [T, (next: T) => void];',
+    '    export function useEffect(effect: () => void, deps?: readonly unknown[]): void;',
     '    const React: {',
     '        createElement: typeof createElement;',
     '        Component: typeof Component;',
@@ -99,7 +95,10 @@ const REACT_SHIM_DTS = [
     '    export default React;',
     '}',
     "declare module 'react-dom' {",
-    '    export function flushSync(fn: () => void): void;',
+    '    export function createPortal(children: unknown, container: unknown): unknown;',
+    '}',
+    "declare module 'react-dom/client' {",
+    '    export function createRoot(container: unknown): { render(node: unknown): void };',
     '}',
     "declare module 'other-pkg' {",
     '    export function formatLabel(text: string): string;',
@@ -109,7 +108,10 @@ const REACT_SHIM_DTS = [
 
 const JEST_SHIM_DTS = [
     'declare function describe(name: string, fn: () => void): void;',
-    'declare function it(name: string, fn: () => void): void;',
+    'declare const it: {',
+    '    (name: string, fn: () => void): void;',
+    '    skip(name: string, fn: () => void): void;',
+    '};',
     'declare function expect(value: unknown): { toBe(expected: unknown): void };',
     '',
 ].join('\n');
@@ -132,26 +134,6 @@ const CLEAN_NODE_SOURCE = [
     '',
 ].join('\n');
 
-function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfig {
-    return {
-        paths: [
-            'src',
-        ],
-        testPaths: [],
-        coverageSource: [
-            'src',
-        ],
-        coverageOmit: [],
-        coverageDir: 'coverage',
-        exclude: [],
-        tsconfig: 'tsconfig.json',
-        preset: 'node',
-        assertFunctions: [],
-        perFileIgnores: {},
-        ...overrides,
-    };
-}
-
 function createFixture(
     files: Record<string, string>,
     tsconfig: Record<string, unknown> = DEFAULT_TSCONFIG,
@@ -171,23 +153,21 @@ async function runCaptured(
     cwd: string,
     check: boolean,
 ): Promise<LintResult> {
-    const output = captureOutput();
-    try {
-        const code = await runLint(config, cwd, check);
-        return {
-            code,
-            stdout: output.stdout.join(''),
-            stderr: output.stderr.join(''),
-        };
-    } finally {
-        output.restore();
-    }
+    const {
+        result: code,
+        stdout,
+        stderr,
+    } = await withCapturedStdio(() => runLint(config, cwd, check));
+    return {
+        code,
+        stdout,
+        stderr: stderr
+            .split('\n')
+            .filter((line) => !line.includes('ExperimentalWarning: VM Modules') && !line.includes('--trace-warnings'))
+            .join('\n')
+            .trim(),
+    };
 }
-
-beforeAll(async () => {
-    await buildEslintConfig(makeConfig(), process.cwd());
-    await new Promise((resolve) => setImmediate(resolve));
-});
 
 afterEach(cleanupTempDirs);
 
@@ -346,17 +326,39 @@ describe('runLint core behavior', () => {
 
         await expect(runLint(makeConfig(), cwd, true)).rejects.toThrow(ConfigError);
 
-        const output = captureOutput();
-        try {
-            const cliCode = await main([
-                'lint',
-                '--check',
-            ], cwd);
-            expect(cliCode).toBe(2);
-            expect(output.stderr.join('')).toContain('no TypeScript files found');
-        } finally {
-            output.restore();
-        }
+        const {
+            result: cliCode,
+            stderr,
+        } = await withCapturedStdio(() => main([
+            'lint',
+            '--check',
+        ], cwd));
+        expect(cliCode).toBe(2);
+        expect(stderr).toContain('no TypeScript files found');
+    });
+
+    it('ignores .mjs and .cjs files and throws ConfigError when no TypeScript files exist', async () => {
+        const cwd = createFixture({
+            'src/esm.mjs': 'export const a = 1;\n',
+            'src/cjs.cjs': 'module.exports = { a: 1 };\n',
+        });
+
+        await expect(runLint(makeConfig(), cwd, true)).rejects.toThrow(ConfigError);
+    });
+
+    it('rejects symlinks resolving outside project root without modifying the external target', async () => {
+        const externalDir = createTempDir('max-lint-ext-');
+        const externalContent = 'export const secret = "unformatted";\n';
+        const externalFile = path.join(externalDir, 'external.ts');
+        fs.writeFileSync(externalFile, externalContent, 'utf8');
+
+        const cwd = createFixture({
+            'src/index.ts': CLEAN_NODE_SOURCE,
+        });
+        fs.symlinkSync(externalFile, path.join(cwd, 'src', 'linked.ts'));
+
+        await expect(runLint(makeConfig(), cwd, false)).rejects.toThrow(ConfigError);
+        expect(fs.readFileSync(externalFile, 'utf8')).toBe(externalContent);
     });
 });
 
@@ -370,6 +372,59 @@ describe('runLint rule categories', () => {
 
         expect(result.code).toBe(1);
         expect(result.stdout).toContain('jsdoc/require-jsdoc');
+    });
+
+    it('exempts non-exported helper class methods from public param/returns rules while enforcing them on exported classes', async () => {
+        const cwd = createFixture({
+            'src/index.ts': [
+                'class InternalHelper {',
+                '    /**',
+                '     * Brief internal note.',
+                '     */',
+                '    public compute(value: number): number {',
+                '        return value + 1;',
+                '    }',
+                '}',
+                '',
+                '/**',
+                ' * Delegate to internal helper.',
+                ' *',
+                ' * @param value - Input value.',
+                ' * @returns Incremented value.',
+                ' */',
+                'export function run(value: number): number {',
+                '    return new InternalHelper().compute(value);',
+                '}',
+                '',
+            ].join('\n'),
+        });
+
+        const internalResult = await runCaptured(makeConfig(), cwd, true);
+        expect(internalResult.code).toBe(0);
+
+        fs.writeFileSync(
+            path.join(cwd, 'src', 'index.ts'),
+            [
+                '/**',
+                ' * Public service class.',
+                ' */',
+                'export class PublicService {',
+                '    /**',
+                '     * Missing param and returns tags.',
+                '     */',
+                '    public compute(value: number): number {',
+                '        return value + 1;',
+                '    }',
+                '}',
+                '',
+            ].join('\n'),
+            'utf8',
+        );
+        const exportedResult = await runCaptured(makeConfig(), cwd, true);
+
+        expect(exportedResult.code).toBe(1);
+        expect(exportedResult.stdout).toContain('jsdoc/require-param');
+        expect(exportedResult.stdout).toContain('jsdoc/require-returns');
     });
 
     it('fails on circular imports between TypeScript files', async () => {
@@ -634,6 +689,44 @@ describe('runLint rule categories', () => {
         expect(srcBlocked.stdout).toContain('no-warning-comments');
     });
 
+    it('fails with exit code 1 on warning-only ESLint diagnostics', async () => {
+        const cwd = createFixture(
+            {
+                'src/index.ts': CLEAN_NODE_SOURCE,
+                'test/skipped.test.ts': [
+                    "describe('skipped', () => {",
+                    "    it.skip('is disabled', () => {",
+                    '        expect(1).toBe(1);',
+                    '    });',
+                    '});',
+                    '',
+                ].join('\n'),
+                'types/jest.d.ts': JEST_SHIM_DTS,
+            },
+            {
+                ...DEFAULT_TSCONFIG,
+                include: [
+                    'src/**/*.ts',
+                    'test/**/*.ts',
+                    'types/**/*.d.ts',
+                ],
+            },
+        );
+
+        const result = await runCaptured(
+            makeConfig({
+                testPaths: [
+                    'test',
+                ],
+            }),
+            cwd,
+            true,
+        );
+
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain('jest/no-disabled-tests');
+    });
+
     it('fails on unused eslint-disable directives', async () => {
         const cwd = createFixture({
             'src/index.ts': [
@@ -694,7 +787,7 @@ describe('runLint rule categories', () => {
 });
 
 describe('runLint React preset', () => {
-    it('passes on a clean functional component with useState and ordered React imports', async () => {
+    it('passes on a clean functional component with useState and adjacent React family imports', async () => {
         const cwd = createFixture(
             {
                 'types/react.d.ts': REACT_SHIM_DTS,
@@ -703,6 +796,12 @@ describe('runLint React preset', () => {
                     '    type ReactElement,',
                     '    useState,',
                     "} from 'react';",
+                    'import {',
+                    '    createPortal,',
+                    "} from 'react-dom';",
+                    'import {',
+                    '    createRoot,',
+                    "} from 'react-dom/client';",
                     '',
                     'import {',
                     '    formatLabel,',
@@ -723,6 +822,15 @@ describe('runLint React preset', () => {
                     '            {formatLabel(String(count))}',
                     '        </button>',
                     '    );',
+                    '}',
+                    '',
+                    '/**',
+                    ' * Mount the counter component.',
+                    ' *',
+                    ' * @param container - Host DOM node.',
+                    ' */',
+                    'export function mount(container: unknown): void {',
+                    '    createRoot(container).render(createPortal(<Counter />, container));',
                     '}',
                     '',
                 ].join('\n'),
@@ -781,6 +889,50 @@ describe('runLint React preset', () => {
 
         expect(result.code).toBe(1);
         expect(result.stdout).toContain('react-hooks/rules-of-hooks');
+        expect(result.stdout).not.toContain('@eslint-react/rules-of-hooks');
+    });
+
+    it('reports missing useEffect dependencies once via react-hooks/exhaustive-deps', async () => {
+        const cwd = createFixture(
+            {
+                'types/react.d.ts': REACT_SHIM_DTS,
+                'src/Effect.tsx': [
+                    'import React, {',
+                    '    type ReactElement,',
+                    '    useEffect,',
+                    "} from 'react';",
+                    '',
+                    '/**',
+                    ' * Log prop changes with a missing dependency.',
+                    ' *',
+                    ' * @param props - Component props.',
+                    ' * @returns Span element.',
+                    ' */',
+                    'export function Effect(props: {',
+                    '    label: string;',
+                    '}): ReactElement {',
+                    '    useEffect(() => {',
+                    '        console.info(props.label);',
+                    '    }, []);',
+                    '    return <span>{props.label}</span>;',
+                    '}',
+                    '',
+                ].join('\n'),
+            },
+            REACT_TSCONFIG,
+        );
+
+        const result = await runCaptured(
+            makeConfig({
+                preset: 'react',
+            }),
+            cwd,
+            true,
+        );
+
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain('react-hooks/exhaustive-deps');
+        expect(result.stdout).not.toContain('@eslint-react/exhaustive-deps');
     });
 
     it('fails on class components via @eslint-react/no-class-component', async () => {
@@ -932,21 +1084,18 @@ describe('runLint assertFunctions, perFileIgnores, and exclude', () => {
             'src/other.ts': CLEAN_NODE_SOURCE,
             'src/generated/skip.ts': 'export function bad() { debugger; }\n',
         });
-
-        const passResult = await runCaptured(
-            makeConfig({
-                exclude: [
-                    'src/generated/**',
+        const cfg = makeConfig({
+            exclude: [
+                'src/generated/**',
+            ],
+            perFileIgnores: {
+                'src/allowed.ts': [
+                    '@typescript-eslint/no-explicit-any',
                 ],
-                perFileIgnores: {
-                    'src/allowed.ts': [
-                        '@typescript-eslint/no-explicit-any',
-                    ],
-                },
-            }),
-            cwd,
-            true,
-        );
+            },
+        });
+
+        const passResult = await runCaptured(cfg, cwd, true);
         expect(passResult.code).toBe(0);
 
         fs.writeFileSync(
@@ -966,20 +1115,7 @@ describe('runLint assertFunctions, perFileIgnores, and exclude', () => {
             ].join('\n'),
             'utf8',
         );
-        const failResult = await runCaptured(
-            makeConfig({
-                exclude: [
-                    'src/generated/**',
-                ],
-                perFileIgnores: {
-                    'src/allowed.ts': [
-                        '@typescript-eslint/no-explicit-any',
-                    ],
-                },
-            }),
-            cwd,
-            true,
-        );
+        const failResult = await runCaptured(cfg, cwd, true);
         expect(failResult.code).toBe(1);
         expect(failResult.stdout).toContain('other.ts');
         expect(failResult.stdout).toContain('@typescript-eslint/no-explicit-any');

@@ -48,6 +48,8 @@ const BASE_IGNORES = [
     '.cdk.staging/**',
     '**/*.d.ts',
     '**/*.js',
+    '**/*.mjs',
+    '**/*.cjs',
     'coverage/**',
     'dist/**',
     'build/**',
@@ -126,7 +128,8 @@ const PUBLIC_CALLABLE_CONTEXTS = [
     'ExportNamedDeclaration > VariableDeclaration > VariableDeclarator > FunctionExpression',
     'ExportDefaultDeclaration > ArrowFunctionExpression',
     'ExportDefaultDeclaration > FunctionExpression',
-    'MethodDefinition[accessibility!="private"]',
+    'ExportNamedDeclaration > ClassDeclaration > ClassBody > MethodDefinition[accessibility!="private"]',
+    'ExportDefaultDeclaration > ClassDeclaration > ClassBody > MethodDefinition[accessibility!="private"]',
 ];
 
 const TS_FILES = [
@@ -154,12 +157,7 @@ const IMPORT_ORDER_GROUPS = [
 
 const REACT_IMPORT_PATH_GROUPS = [
     {
-        pattern: 'react',
-        group: 'external',
-        position: 'before',
-    },
-    {
-        pattern: 'react-*',
+        pattern: '{react,react-*,react-*/**}',
         group: 'external',
         position: 'before',
     },
@@ -317,6 +315,8 @@ function buildReactConfig(eslintReact: EslintReactPlugin): Linter.Config {
         },
         rules: {
             ...eslintReact.configs['recommended-typescript'].rules,
+            '@eslint-react/rules-of-hooks': 'off',
+            '@eslint-react/exhaustive-deps': 'off',
             '@eslint-react/no-class-component': 'error',
             'react-hooks/rules-of-hooks': 'error',
             'react-hooks/exhaustive-deps': 'error',

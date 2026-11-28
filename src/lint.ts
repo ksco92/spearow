@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import {
     ESLint,
@@ -19,10 +20,6 @@ function runTypeCheck(cwd: string, tsconfig: string): number {
     const program = ts.createProgram(parsed.fileNames, {
         ...parsed.options,
         noEmit: true,
-        strict: true,
-        noImplicitAny: true,
-        strictNullChecks: true,
-        noImplicitReturns: true,
     });
     const diagnostics = ts.getPreEmitDiagnostics(program);
 
@@ -60,6 +57,7 @@ export async function runLint(
         overrideConfigFile: true,
         overrideConfig,
         fix: !check,
+        globInputPaths: false,
         errorOnUnmatchedPattern: false,
         warnIgnored: false,
     });
@@ -73,6 +71,16 @@ export async function runLint(
         throw new ConfigError(
             'no TypeScript files found under "paths" and "testPaths"; check your "max-lint" config.',
         );
+    }
+
+    for (const result of results) {
+        const realPath = fs.realpathSync(result.filePath);
+        const rel = path.relative(resolvedCwd, realPath);
+        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+            throw new ConfigError(
+                `file "${result.filePath}" resolves outside project root ${resolvedCwd}.`,
+            );
+        }
     }
 
     if (!check) {
