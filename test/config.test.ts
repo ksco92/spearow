@@ -408,6 +408,37 @@ describe('loadConfig', () => {
         );
         fs.symlinkSync(path.join(outside, 'does-not-exist'), path.join(brokenSymCoverage, 'broken-cov'));
         expect(() => loadConfig(brokenSymCoverage)).toThrow(/broken symlink/);
+
+        const rootDotSymCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: 'cov',
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync('.', path.join(rootDotSymCoverage, 'cov'));
+        expect(() => loadConfig(rootDotSymCoverage)).toThrow(/resolves to the project root via symlink/);
+
+        const rootParentSymCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: 'sub/link',
+                },
+            },
+            baseFiles,
+        );
+        fs.mkdirSync(path.join(rootParentSymCoverage, 'sub'), {
+            recursive: true,
+        });
+        fs.symlinkSync('..', path.join(rootParentSymCoverage, 'sub', 'link'));
+        expect(() => loadConfig(rootParentSymCoverage)).toThrow(/resolves to the project root via symlink/);
     });
 
     it('rejects blank and project-root coverageDir values', () => {
@@ -818,6 +849,36 @@ describe('validateTsconfig', () => {
         expect(() => validateTsconfig(path.join(cwd, 'missing-dir'), 'tsconfig.json')).toThrow(/does not exist/);
     });
 
+    it('rejects locked flags disabled inside duplicate compilerOptions blocks directly or via extends', () => {
+        const dupText = [
+            '{',
+            '  "compilerOptions": { "strict": false },',
+            '  "compilerOptions": { "target": "ES2022" }',
+            '}',
+        ].join('\n');
+
+        const directCwd = createTempProject(undefined, {
+            'tsconfig.json': dupText,
+        });
+        expect(() => validateTsconfig(directCwd, 'tsconfig.json')).toThrow(ConfigError);
+        expect(() => validateTsconfig(directCwd, 'tsconfig.json')).toThrow(/"strict: false"/);
+
+        const extendedCwd = createTempProject(undefined, {
+            'tsconfig.base.json': dupText,
+            'tsconfig.json': JSON.stringify({
+                extends: './tsconfig.base.json',
+            }),
+        });
+        expect(() => validateTsconfig(extendedCwd, 'tsconfig.json')).toThrow(ConfigError);
+        expect(() => validateTsconfig(extendedCwd, 'tsconfig.json')).toThrow(/tsconfig\.base\.json/);
+        expect(() => validateTsconfig(extendedCwd, 'tsconfig.json')).toThrow(/"strict: false"/);
+
+        const dupFlagCwd = createTempProject(undefined, {
+            'tsconfig.json': '{ "compilerOptions": { "noImplicitAny": false, "noImplicitAny": true } }',
+        });
+        expect(() => validateTsconfig(dupFlagCwd, 'tsconfig.json')).toThrow(/"noImplicitAny: false"/);
+    });
+
     it('rejects unreadable, syntactically invalid, circular, and fail-closed tsconfigs', () => {
         const cwd = createTempProject(undefined, {
             'bad-json.json': '{ "compilerOptions": ',
@@ -846,20 +907,38 @@ describe('validateTsconfig', () => {
 
         const realReadFile = ts.sys.readFile.bind(ts.sys);
         const validPath = fs.realpathSync(path.join(cwd, 'valid.json'));
-        let reads = 0;
-        const readSpy = jest.spyOn(ts.sys, 'readFile').mockImplementation((filePath, encoding) => {
-            if (filePath === validPath) {
-                reads += 1;
-                if (reads > 1) {
-                    return undefined;
+        for (const [
+            injected,
+            expected,
+        ] of [
+            [
+                undefined,
+                /failed to read tsconfig/,
+            ],
+            [
+                '{ bad',
+                /failed to parse tsconfig/,
+            ],
+            [
+                '[]',
+                /config must be a JSON object/,
+            ],
+        ] as const) {
+            let reads = 0;
+            const readSpy = jest.spyOn(ts.sys, 'readFile').mockImplementation((filePath, encoding) => {
+                if (filePath === validPath) {
+                    reads += 1;
+                    if (reads > 1) {
+                        return injected;
+                    }
                 }
+                return realReadFile(filePath, encoding);
+            });
+            try {
+                expect(() => validateTsconfig(cwd, 'valid.json')).toThrow(expected);
+            } finally {
+                readSpy.mockRestore();
             }
-            return realReadFile(filePath, encoding);
-        });
-        try {
-            expect(() => validateTsconfig(cwd, 'valid.json')).toThrow(/failed to read tsconfig/);
-        } finally {
-            readSpy.mockRestore();
         }
     });
 });

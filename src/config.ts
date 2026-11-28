@@ -46,6 +46,8 @@ const LOCKED_TSCONFIG_FLAGS = [
     'noImplicitReturns',
 ] as const;
 
+const LOCKED_TSCONFIG_FLAG_SET = new Set<string>(LOCKED_TSCONFIG_FLAGS);
+
 const KNOWN_KEYS = new Set<string>([
     'paths',
     'testPaths',
@@ -91,6 +93,7 @@ function checkAncestorSymlinks(
     resolved: string,
     rawPath: string,
     key: string,
+    allowRoot: boolean,
 ): void {
     let probe = resolved;
     while (true) {
@@ -107,9 +110,15 @@ function checkAncestorSymlinks(
             } catch {
                 throw new ConfigError(`"${key}" entry "${rawPath}" contains a broken symlink.`);
             }
-            if (isEscapingRelative(path.relative(rootReal, realProbe))) {
+            const realRel = path.relative(rootReal, realProbe);
+            if (isEscapingRelative(realRel)) {
                 throw new ConfigError(
                     `"${key}" entry "${rawPath}" resolves outside the project directory via symlink.`,
+                );
+            }
+            if (!allowRoot && probe === resolved && realRel === '') {
+                throw new ConfigError(
+                    `"${key}" entry "${rawPath}" resolves to the project root via symlink.`,
                 );
             }
             return;
@@ -142,7 +151,7 @@ function resolveContainedPath(
         );
     }
 
-    checkAncestorSymlinks(rootReal, resolved, rawPath, key);
+    checkAncestorSymlinks(rootReal, resolved, rawPath, key, allowRoot);
     return resolved;
 }
 
@@ -368,6 +377,64 @@ export function validateTestConfig(config: MaxLintConfig): void {
     }
 }
 
+function getPropertyNameText(name: ts.PropertyName): string | undefined {
+    if (ts.isStringLiteral(name) || ts.isIdentifier(name)) {
+        return name.text;
+    }
+    return undefined;
+}
+
+function assertNoDisabledLockedFlags(rootReal: string, filePath: string): void {
+    const raw = ts.sys.readFile(filePath);
+    if (raw === undefined) {
+        throw new ConfigError(`failed to read tsconfig "${filePath}".`);
+    }
+
+    const sourceFile = ts.parseJsonText(filePath, raw) as ts.JsonSourceFile & {
+        parseDiagnostics?: readonly ts.Diagnostic[];
+    };
+    if (sourceFile.parseDiagnostics && sourceFile.parseDiagnostics.length > 0) {
+        const detail = sourceFile.parseDiagnostics
+            .map((diag) => ts.flattenDiagnosticMessageText(diag.messageText, '\n'))
+            .join('; ');
+        throw new ConfigError(`failed to parse tsconfig "${filePath}": ${detail}`);
+    }
+
+    const rootExpr = sourceFile.statements[0]?.expression;
+    if (!rootExpr || !ts.isObjectLiteralExpression(rootExpr)) {
+        throw new ConfigError(`failed to read tsconfig "${filePath}": config must be a JSON object.`);
+    }
+
+    const rel = path.relative(rootReal, filePath);
+    const displayPath = isEscapingRelative(rel) ? filePath : rel;
+
+    for (const prop of rootExpr.properties) {
+        if (
+            !ts.isPropertyAssignment(prop) ||
+            getPropertyNameText(prop.name) !== 'compilerOptions' ||
+            !ts.isObjectLiteralExpression(prop.initializer)
+        ) {
+            continue;
+        }
+
+        for (const opt of prop.initializer.properties) {
+            if (!ts.isPropertyAssignment(opt)) {
+                continue;
+            }
+            const optName = getPropertyNameText(opt.name);
+            if (
+                optName !== undefined &&
+                LOCKED_TSCONFIG_FLAG_SET.has(optName) &&
+                opt.initializer.kind === ts.SyntaxKind.FalseKeyword
+            ) {
+                throw new ConfigError(
+                    `tsconfig "${displayPath}" sets "${optName}: false", which is forbidden by max-lint; remove "${optName}" or set it to true.`,
+                );
+            }
+        }
+    }
+}
+
 /**
  * Parse a tsconfig file and verify no locked strictness flag is disabled anywhere in its extends chain.
  *
@@ -406,27 +473,14 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
     ]);
 
     for (const filePath of chain) {
-        const readResult = ts.readConfigFile(filePath, ts.sys.readFile);
-        if (readResult.error || !isPlainObject(readResult.config)) {
-            const detail = readResult.error
-                ? ts.flattenDiagnosticMessageText(readResult.error.messageText, '\n')
-                : 'config must be a JSON object';
-            throw new ConfigError(`failed to read tsconfig "${filePath}": ${detail}`);
-        }
+        assertNoDisabledLockedFlags(rootReal, filePath);
+    }
 
-        const rawOptions = readResult.config.compilerOptions;
-        if (!isPlainObject(rawOptions)) {
-            continue;
-        }
-
-        const rel = path.relative(rootReal, filePath);
-        const displayPath = isEscapingRelative(rel) ? filePath : rel;
-        for (const flag of LOCKED_TSCONFIG_FLAGS) {
-            if (rawOptions[flag] === false) {
-                throw new ConfigError(
-                    `tsconfig "${displayPath}" sets "${flag}: false", which is forbidden by max-lint; remove "${flag}" or set it to true.`,
-                );
-            }
+    for (const flag of LOCKED_TSCONFIG_FLAGS) {
+        if (parsed.options[flag] === false) {
+            throw new ConfigError(
+                `tsconfig "${relPath}" resolves "${flag}: false", which is forbidden by max-lint; remove "${flag}" or set it to true.`,
+            );
         }
     }
 
