@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import type { MaxLintConfig } from '../src/config';
+
 const tempDirs: string[] = [];
 
 /**
@@ -64,5 +66,70 @@ export function cleanupTempDirs(): void {
                 force: true,
             });
         }
+    }
+}
+
+/**
+ * Build a default `MaxLintConfig` for tests with optional field overrides.
+ *
+ * @param overrides - Partial configuration fields to merge over the defaults.
+ * @returns Complete `MaxLintConfig` object.
+ */
+export function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfig {
+    return {
+        paths: [
+            'src',
+        ],
+        testPaths: [
+            'test',
+        ],
+        coverageSource: [
+            'src/**/*.ts',
+        ],
+        coverageOmit: [],
+        coverageDir: 'coverage',
+        exclude: [],
+        tsconfig: 'tsconfig.json',
+        preset: 'node',
+        assertFunctions: [],
+        perFileIgnores: {},
+        ...overrides,
+    };
+}
+
+/**
+ * Capture `process.stdout` and `process.stderr` writes while running an async callback.
+ *
+ * @param fn - Asynchronous operation to run with captured output streams.
+ * @returns Callback result together with captured `stdout` and `stderr` text.
+ */
+export async function withCapturedStdio<T>(
+    fn: () => Promise<T>,
+): Promise<{
+    result: T;
+    stdout: string;
+    stderr: string;
+}> {
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+        stdoutChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+    });
+    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+        stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+    });
+
+    try {
+        const result = await fn();
+        return {
+            result,
+            stdout: stdoutChunks.join(''),
+            stderr: stderrChunks.join(''),
+        };
+    } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
     }
 }
