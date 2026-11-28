@@ -2,7 +2,10 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { type MaxLintConfig, validateTestConfig } from './config';
+import {
+    type MaxLintConfig,
+    validateTestConfig,
+} from './config';
 
 /**
  * Minimum required global coverage percentage enforced across all metrics.
@@ -17,6 +20,7 @@ export interface JestConfig {
     testEnvironment: string;
     roots: string[];
     testMatch: string[];
+    modulePathIgnorePatterns: string[];
     transform: Record<
         string,
         [
@@ -56,6 +60,24 @@ const ZERO_STATEMENTS_MESSAGE =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
 const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
 
+function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
+    const patterns: string[] = [];
+    for (const entry of testPaths) {
+        const resolved = path.resolve(projectRoot, entry);
+        const rel = path.relative(projectRoot, resolved).split(path.sep).join('/');
+        const base = rel === '' ? '<rootDir>' : `<rootDir>/${rel}`;
+        if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+            patterns.push(base);
+        } else {
+            patterns.push(
+                `${base}/**/*.test.ts`,
+                `${base}/**/*.test.tsx`,
+            );
+        }
+    }
+    return patterns;
+}
+
 /**
  * Build an isolated Jest configuration enforcing max-lint's coverage rules.
  *
@@ -64,21 +86,27 @@ const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
  * @returns Complete Jest configuration object.
  */
 export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig {
+    const projectRoot = path.resolve(cwd);
     return {
-        rootDir: cwd,
+        rootDir: projectRoot,
         testEnvironment: config.preset === 'react'
             ? require.resolve('jest-environment-jsdom')
             : 'node',
-        roots: config.testPaths.map((entry) => path.resolve(cwd, entry)),
-        testMatch: [
-            '**/*.test.ts',
-            '**/*.test.tsx',
+        roots: [
+            '<rootDir>',
+        ],
+        testMatch: buildTestMatch(config.testPaths, projectRoot),
+        modulePathIgnorePatterns: [
+            '<rootDir>/dist/',
+            '<rootDir>/build/',
+            '<rootDir>/cdk.out/',
+            '<rootDir>/.cdk.staging/',
         ],
         transform: {
             '^.+\\.tsx?$': [
                 require.resolve('ts-jest'),
                 {
-                    tsconfig: path.resolve(cwd, config.tsconfig),
+                    tsconfig: path.resolve(projectRoot, config.tsconfig),
                     diagnostics: {
                         ignoreCodes: [
                             TS_JEST_HYBRID_MODULE_CODE,
@@ -92,7 +120,7 @@ export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig 
             ...config.coverageSource,
             ...config.coverageOmit.map((pattern) => `!${pattern}`),
         ],
-        coverageDirectory: path.resolve(cwd, config.coverageDir),
+        coverageDirectory: path.resolve(projectRoot, config.coverageDir),
         coverageReporters: [
             'html',
             'text-summary',
@@ -171,13 +199,14 @@ export async function runTests(
 ): Promise<number> {
     validateTestConfig(config);
 
-    const jestConfig = buildJestConfig(config, cwd);
+    const projectRoot = path.resolve(cwd);
+    const jestConfig = buildJestConfig(config, projectRoot);
     const summaryPath = path.join(jestConfig.coverageDirectory, 'coverage-summary.json');
     fs.rmSync(summaryPath, {
         force: true,
     });
 
-    const exitCode = await runBundledJest(jestConfig, cwd);
+    const exitCode = await runBundledJest(jestConfig, projectRoot);
     if (exitCode !== 0) {
         return 1;
     }

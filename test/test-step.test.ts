@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { main } from '../src/cli';
-import { ConfigError, type MaxLintConfig } from '../src/config';
+import { ConfigError } from '../src/config';
 import {
     COVERAGE_THRESHOLD,
     buildJestConfig,
@@ -13,6 +13,8 @@ import {
     cleanupTempDirs,
     createTempDir,
     createTempProject,
+    makeConfig,
+    withCapturedStdio,
 } from './helpers';
 
 jest.setTimeout(20000);
@@ -20,55 +22,8 @@ jest.setTimeout(20000);
 const ZERO_STATEMENTS_ERR =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
 
-function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfig {
-    return {
-        paths: [
-            'src',
-        ],
-        testPaths: [
-            'test',
-        ],
-        coverageSource: [
-            'src/**/*.ts',
-        ],
-        coverageOmit: [],
-        coverageDir: 'coverage',
-        exclude: [],
-        tsconfig: 'tsconfig.json',
-        preset: 'node',
-        assertFunctions: [],
-        perFileIgnores: {},
-        ...overrides,
-    };
-}
-
 function createFixture(files: Record<string, string>): string {
     return createTempProject(undefined, files, 'max-lint-test-step-');
-}
-
-async function withCapturedStdio<T>(
-    fn: () => Promise<T>,
-): Promise<{
-    result: T;
-    stderr: string;
-}> {
-    const stderrChunks: string[] = [];
-    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-        stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
-        return true;
-    });
-
-    try {
-        const result = await fn();
-        return {
-            result,
-            stderr: stderrChunks.join(''),
-        };
-    } finally {
-        stdoutSpy.mockRestore();
-        stderrSpy.mockRestore();
-    }
 }
 
 afterEach(cleanupTempDirs);
@@ -85,11 +40,17 @@ describe('buildJestConfig', () => {
             rootDir: cwd,
             testEnvironment: 'node',
             roots: [
-                path.resolve(cwd, 'test'),
+                '<rootDir>',
             ],
             testMatch: [
-                '**/*.test.ts',
-                '**/*.test.tsx',
+                '<rootDir>/test/**/*.test.ts',
+                '<rootDir>/test/**/*.test.tsx',
+            ],
+            modulePathIgnorePatterns: [
+                '<rootDir>/dist/',
+                '<rootDir>/build/',
+                '<rootDir>/cdk.out/',
+                '<rootDir>/.cdk.staging/',
             ],
             transform: {
                 '^.+\\.tsx?$': [
@@ -127,13 +88,17 @@ describe('buildJestConfig', () => {
         });
     });
 
-    it('resolves jsdom for react preset and applies coverageOmit, custom coverageDir, and custom tsconfig', () => {
-        const cwd = path.resolve('/tmp/sample-react-project');
+    it('resolves jsdom for react preset, normalizes relative cwd, and scopes testMatch for dirs, files, and dot root', () => {
+        const cwd = createFixture({
+            'test/single.test.ts': 'export {};\n',
+        });
+        const relCwd = path.relative(process.cwd(), cwd);
         const config = makeConfig({
             preset: 'react',
             testPaths: [
+                '.',
                 'test/unit',
-                'test/ui',
+                'test/single.test.ts',
             ],
             coverageSource: [
                 'src/**/*.ts',
@@ -147,12 +112,19 @@ describe('buildJestConfig', () => {
             tsconfig: 'tsconfig.dev.json',
         });
 
-        const jestConfig = buildJestConfig(config, cwd);
+        const jestConfig = buildJestConfig(config, relCwd);
 
-        expect(jestConfig.testEnvironment).toBe(require.resolve('jest-environment-jsdom'));
+        expect(jestConfig.rootDir).toBe(cwd);
         expect(jestConfig.roots).toEqual([
-            path.resolve(cwd, 'test/unit'),
-            path.resolve(cwd, 'test/ui'),
+            '<rootDir>',
+        ]);
+        expect(jestConfig.testEnvironment).toBe(require.resolve('jest-environment-jsdom'));
+        expect(jestConfig.testMatch).toEqual([
+            '<rootDir>/**/*.test.ts',
+            '<rootDir>/**/*.test.tsx',
+            '<rootDir>/test/unit/**/*.test.ts',
+            '<rootDir>/test/unit/**/*.test.tsx',
+            '<rootDir>/test/single.test.ts',
         ]);
         expect(jestConfig.collectCoverageFrom).toEqual([
             'src/**/*.ts',
@@ -264,6 +236,14 @@ describe('runTests real-fixture integration', () => {
         'declare function expect(actual: unknown): { toBe(expected: unknown): void };',
     ].join('\n');
 
+    const cjsTsconfig = JSON.stringify({
+        compilerOptions: {
+            strict: true,
+            target: 'ES2022',
+            module: 'CommonJS',
+        },
+    });
+
     it('returns 0 and writes lcov.info and coverage-summary.json when coverage meets 95%', async () => {
         const cwd = createFixture({
             'package.json': JSON.stringify({
@@ -280,13 +260,7 @@ describe('runTests real-fixture integration', () => {
                     ],
                 },
             }),
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -295,7 +269,10 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result, stderr } = await withCapturedStdio(() => main([
+        const {
+            result,
+            stderr,
+        } = await withCapturedStdio(() => main([
             'test',
         ], cwd));
 
@@ -316,13 +293,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 when global coverage falls below 95%', async () => {
         const cwd = createFixture({
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/math.ts': [
                 'export function add(a: number, b: number): number { return a + b; }',
                 'export function sub(a: number, b: number): number { return a - b; }',
@@ -339,15 +310,51 @@ describe('runTests real-fixture integration', () => {
         expect(result).toBe(1);
     });
 
+    it('returns 1 when an unimported source file under coverageSource pulls coverage below 95%', async () => {
+        const cwd = createFixture({
+            'tsconfig.json': cjsTsconfig,
+            'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
+            'src/untested.ts': [
+                'export function unused(value: number): number {',
+                '    if (value > 0) {',
+                '        return value * 2;',
+                '    }',
+                '    return 0;',
+                '}',
+            ].join('\n'),
+            'test/math.test.ts': [
+                testHelpers,
+                "import { add } from '../src/math';",
+                "it('covers only math', () => { expect(add(1, 2)).toBe(3); });",
+            ].join('\n'),
+        });
+
+        const { result } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
+
+        expect(result).toBe(1);
+    });
+
+    it('returns 0 when invoked with a relative cwd and skips tests outside testPaths', async () => {
+        const cwd = createFixture({
+            'tsconfig.json': cjsTsconfig,
+            'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
+            'test/math.test.ts': [
+                testHelpers,
+                "import { add } from '../src/math';",
+                "it('adds numbers', () => { expect(add(1, 2)).toBe(3); });",
+            ].join('\n'),
+            'other/ignored.test.ts': "throw new Error('must not run');\n",
+        });
+        const relCwd = path.relative(process.cwd(), cwd);
+
+        const { result } = await withCapturedStdio(() => runTests(makeConfig(), relCwd));
+
+        expect(result).toBe(0);
+    });
+
     it('returns 1 when a test assertion fails', async () => {
         const cwd = createFixture({
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -363,13 +370,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 and prints zero-statements error when coverageOmit or coverageSource matches no statements', async () => {
         const cwd = createFixture({
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -443,13 +444,7 @@ describe('runTests real-fixture integration', () => {
 
     it('runs react preset tests in jsdom with document and window globals', async () => {
         const cwd = createFixture({
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/title.ts': 'export function setTitle(title: string): string { document.title = title; return document.title; }\n',
             'test/title.test.tsx': [
                 testHelpers,
@@ -502,13 +497,7 @@ describe('runTests real-fixture integration', () => {
                 version: '0.0.0',
             }),
             'node_modules/jest/bin/jest.js': 'throw new Error("local jest must not be invoked");\n',
-            'tsconfig.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                    target: 'ES2022',
-                    module: 'CommonJS',
-                },
-            }),
+            'tsconfig.json': cjsTsconfig,
             'src/math.ts': [
                 'export function add(a: number, b: number): number { return a + b; }',
                 'export function sub(a: number, b: number): number { return a - b; }',

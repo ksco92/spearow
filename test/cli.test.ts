@@ -12,6 +12,8 @@ import {
     cleanupTempDirs,
     createTempDir,
     createTempProject,
+    makeConfig,
+    withCapturedStdio,
 } from './helpers';
 
 const pkgVersion = (
@@ -21,34 +23,6 @@ const pkgVersion = (
         version: string;
     }
 ).version;
-
-interface CapturedOutput {
-    stdout: string[];
-    stderr: string[];
-    restore: () => void;
-}
-
-function captureOutput(): CapturedOutput {
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-        stdout.push(String(chunk));
-        return true;
-    });
-    const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-        stderr.push(String(chunk));
-        return true;
-    });
-
-    return {
-        stdout,
-        stderr,
-        restore: (): void => {
-            stdoutSpy.mockRestore();
-            stderrSpy.mockRestore();
-        },
-    };
-}
 
 function createProject(
     maxLint: Record<string, unknown>,
@@ -79,36 +53,34 @@ describe('CLI version and help flags', () => {
         '--version',
         '-V',
     ])('prints version and exits 0 for %s', async (flag) => {
-        const output = captureOutput();
-        try {
-            const code = await main([
-                flag,
-            ]);
+        const {
+            result: code,
+            stdout,
+            stderr,
+        } = await withCapturedStdio(() => main([
+            flag,
+        ]));
 
-            expect(code).toBe(0);
-            expect(output.stdout.join('')).toBe(`max-lint ${pkgVersion}\n`);
-            expect(output.stderr.join('')).toBe('');
-        } finally {
-            output.restore();
-        }
+        expect(code).toBe(0);
+        expect(stdout).toBe(`max-lint ${pkgVersion}\n`);
+        expect(stderr).toBe('');
     });
 
     it.each([
         '--help',
         '-h',
     ])('prints usage and exits 0 for %s', async (flag) => {
-        const output = captureOutput();
-        try {
-            const code = await main([
-                flag,
-            ]);
+        const {
+            result: code,
+            stdout,
+            stderr,
+        } = await withCapturedStdio(() => main([
+            flag,
+        ]));
 
-            expect(code).toBe(0);
-            expect(output.stdout.join('')).toContain('Usage: max-lint [command] [options]');
-            expect(output.stderr.join('')).toBe('');
-        } finally {
-            output.restore();
-        }
+        expect(code).toBe(0);
+        expect(stdout).toContain('Usage: max-lint [command] [options]');
+        expect(stderr).toBe('');
     });
 });
 
@@ -155,15 +127,13 @@ describe('CLI argument validation', () => {
             /invalid arguments/,
         ],
     ])('returns exit code 2 for invalid argv %j', async (argv, pattern) => {
-        const output = captureOutput();
-        try {
-            const code = await main(argv);
+        const {
+            result: code,
+            stderr,
+        } = await withCapturedStdio(() => main(argv));
 
-            expect(code).toBe(2);
-            expect(output.stderr.join('')).toMatch(pattern);
-        } finally {
-            output.restore();
-        }
+        expect(code).toBe(2);
+        expect(stderr).toMatch(pattern);
     });
 });
 
@@ -280,22 +250,20 @@ describe('CLI command routing and validation order', () => {
                 'src',
             ],
         });
-        const output = captureOutput();
         const runners: CliRunners = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
 
-        try {
-            const code = await main([], cwd, runners);
+        const {
+            result: code,
+            stderr,
+        } = await withCapturedStdio(() => main([], cwd, runners));
 
-            expect(code).toBe(2);
-            expect(runners.runLint).not.toHaveBeenCalled();
-            expect(runners.runTests).not.toHaveBeenCalled();
-            expect(output.stderr.join('')).toContain('max-lint: "testPaths"');
-        } finally {
-            output.restore();
-        }
+        expect(code).toBe(2);
+        expect(runners.runLint).not.toHaveBeenCalled();
+        expect(runners.runTests).not.toHaveBeenCalled();
+        expect(stderr).toContain('max-lint: "testPaths"');
     });
 
     it.each([
@@ -309,23 +277,18 @@ describe('CLI command routing and validation order', () => {
                 [flag]: false,
             },
         });
-        const directOutput = captureOutput();
         const directRunners: CliRunners = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
 
-        try {
-            const directCode = await main([
-                'lint',
-            ], directCwd, directRunners);
+        const directOutput = await withCapturedStdio(() => main([
+            'lint',
+        ], directCwd, directRunners));
 
-            expect(directCode).toBe(2);
-            expect(directRunners.runLint).not.toHaveBeenCalled();
-            expect(directOutput.stderr.join('')).toContain(`"${flag}: false"`);
-        } finally {
-            directOutput.restore();
-        }
+        expect(directOutput.result).toBe(2);
+        expect(directRunners.runLint).not.toHaveBeenCalled();
+        expect(directOutput.stderr).toContain(`"${flag}: false"`);
 
         const extendedCwd = createProject(fullConfig, {
             extends: './tsconfig.base.json',
@@ -339,103 +302,73 @@ describe('CLI command routing and validation order', () => {
             }),
             'utf8',
         );
-        const extendedOutput = captureOutput();
         const extendedRunners: CliRunners = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
 
-        try {
-            const extendedCode = await main([
-                'lint',
-            ], extendedCwd, extendedRunners);
+        const extendedOutput = await withCapturedStdio(() => main([
+            'lint',
+        ], extendedCwd, extendedRunners));
 
-            expect(extendedCode).toBe(2);
-            expect(extendedRunners.runLint).not.toHaveBeenCalled();
-            expect(extendedOutput.stderr.join('')).toContain(`"${flag}: false"`);
-        } finally {
-            extendedOutput.restore();
-        }
+        expect(extendedOutput.result).toBe(2);
+        expect(extendedRunners.runLint).not.toHaveBeenCalled();
+        expect(extendedOutput.stderr).toContain(`"${flag}: false"`);
     });
 
     it('returns exit code 2 when a runner throws ConfigError and rethrows unexpected errors', async () => {
         const cwd = createProject(fullConfig);
-        const output = captureOutput();
 
-        try {
-            const configErrCode = await main(
-                [
-                    'lint',
-                ],
-                cwd,
-                {
-                    runLint: async () => {
-                        throw new ConfigError('bad runner config');
-                    },
+        const configErrOutput = await withCapturedStdio(() => main(
+            [
+                'lint',
+            ],
+            cwd,
+            {
+                runLint: async () => {
+                    throw new ConfigError('bad runner config');
                 },
-            );
-            expect(configErrCode).toBe(2);
-            expect(output.stderr.join('')).toBe('max-lint: bad runner config\n');
+            },
+        ));
+        expect(configErrOutput.result).toBe(2);
+        expect(configErrOutput.stderr).toBe('max-lint: bad runner config\n');
 
-            await expect(
-                main(
-                    [
-                        'test',
-                    ],
-                    cwd,
-                    {
-                        runTests: async () => {
-                            throw new Error('unexpected crash');
-                        },
-                    },
-                ),
-            ).rejects.toThrow('unexpected crash');
-        } finally {
-            output.restore();
-        }
+        await expect(withCapturedStdio(() => main(
+            [
+                'test',
+            ],
+            cwd,
+            {
+                runTests: async () => {
+                    throw new Error('unexpected crash');
+                },
+            },
+        ))).rejects.toThrow('unexpected crash');
     });
 
     it('uses default argv when called with no arguments', async () => {
         const originalArgv = process.argv;
-        const output = captureOutput();
         process.argv = [
             'node',
             'max-lint',
             '--version',
         ];
         try {
-            const code = await main();
+            const {
+                result: code,
+                stdout,
+            } = await withCapturedStdio(() => main());
             expect(code).toBe(0);
-            expect(output.stdout.join('')).toBe(`max-lint ${pkgVersion}\n`);
+            expect(stdout).toBe(`max-lint ${pkgVersion}\n`);
         } finally {
             process.argv = originalArgv;
-            output.restore();
         }
     });
 });
 
 describe('placeholder runners and bin entry point', () => {
-    const sampleConfig = {
-        paths: [
-            'src',
-        ],
-        testPaths: [
-            'test',
-        ],
-        coverageSource: [
-            'src',
-        ],
-        coverageOmit: [],
-        coverageDir: 'coverage',
-        exclude: [],
-        tsconfig: 'tsconfig.json',
-        preset: 'node' as const,
-        assertFunctions: [],
-        perFileIgnores: {},
-    };
-
     it('default lint placeholder rejects clearly until implemented', async () => {
-        await expect(runLint(sampleConfig, process.cwd(), false)).rejects.toThrow(
+        await expect(runLint(makeConfig(), process.cwd(), false)).rejects.toThrow(
             'lint runner is not implemented yet',
         );
     });
