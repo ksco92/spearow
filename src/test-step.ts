@@ -116,6 +116,7 @@ function runBundledJest(jestConfig: JestConfig, cwd: string): Promise<number> {
         const child = spawn(
             process.execPath,
             [
+                '--experimental-vm-modules',
                 RUN_JEST_SCRIPT,
                 '--config',
                 JSON.stringify(jestConfig),

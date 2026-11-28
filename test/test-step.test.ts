@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { main } from '../src/cli';
@@ -10,13 +9,16 @@ import {
     buildJestConfig,
     runTests,
 } from '../src/test-step';
+import {
+    cleanupTempDirs,
+    createTempDir,
+    createTempProject,
+} from './helpers';
 
 jest.setTimeout(20000);
 
 const ZERO_STATEMENTS_ERR =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
-
-const tempDirs: string[] = [];
 
 function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfig {
     return {
@@ -41,21 +43,7 @@ function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfig {
 }
 
 function createFixture(files: Record<string, string>): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-lint-test-step-'));
-    tempDirs.push(dir);
-
-    for (const [
-        relPath,
-        content,
-    ] of Object.entries(files)) {
-        const fullPath = path.join(dir, relPath);
-        fs.mkdirSync(path.dirname(fullPath), {
-            recursive: true,
-        });
-        fs.writeFileSync(fullPath, content, 'utf8');
-    }
-
-    return dir;
+    return createTempProject(undefined, files, 'max-lint-test-step-');
 }
 
 async function withCapturedStdio<T>(
@@ -83,17 +71,7 @@ async function withCapturedStdio<T>(
     }
 }
 
-afterEach(() => {
-    while (tempDirs.length > 0) {
-        const dir = tempDirs.pop();
-        if (dir !== undefined) {
-            fs.rmSync(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    }
-});
+afterEach(cleanupTempDirs);
 
 describe('buildJestConfig', () => {
     it('exports locked 95% threshold and builds node preset config', () => {
@@ -202,7 +180,7 @@ describe('buildJestConfig', () => {
 
 describe('runTests validation and summary edge cases', () => {
     it('throws ConfigError when testPaths or coverageSource is empty', async () => {
-        const cwd = createFixture({});
+        const cwd = createTempDir('max-lint-test-step-');
 
         await expect(runTests(makeConfig({
             testPaths: [],
@@ -214,7 +192,7 @@ describe('runTests validation and summary edge cases', () => {
     });
 
     it('removes stale coverage-summary.json and returns 1 when summary is missing, malformed, or child exits null', async () => {
-        const cwd = createFixture({});
+        const cwd = createTempDir('max-lint-test-step-');
         const summaryPath = path.join(cwd, 'coverage', 'coverage-summary.json');
         fs.mkdirSync(path.dirname(summaryPath), {
             recursive: true,
@@ -260,6 +238,10 @@ describe('runTests validation and summary edge cases', () => {
             expect(missingRun.result).toBe(1);
             expect(missingRun.stderr).toBe(ZERO_STATEMENTS_ERR);
             expect(fs.existsSync(summaryPath)).toBe(false);
+            expect(spawnSpy.mock.calls[0]?.[1]?.slice(0, 2)).toEqual([
+                '--experimental-vm-modules',
+                path.resolve(__dirname, '..', 'bin', 'run-jest.js'),
+            ]);
 
             fs.writeFileSync(summaryPath, '{ invalid json', 'utf8');
             spawnSpy.mockImplementationOnce(() => makeMockChild(0));
