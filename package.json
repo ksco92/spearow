@@ -30,6 +30,7 @@
   },
   "files": [
     "bin/max-lint.js",
+    "bin/run-jest.js",
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "LICENSE",

@@ -54,9 +54,7 @@ interface CoverageSummary {
 const TS_JEST_HYBRID_MODULE_CODE = 151002;
 const ZERO_STATEMENTS_MESSAGE =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
-// Clear -e from execArgv before Jest forks workers, and bypass jest/bin's import-local check.
-const JEST_BOOTSTRAP_SCRIPT =
-    'process.execArgv = []; if (process.env.NODE_ENV == null) { process.env.NODE_ENV = "test"; } require(process.argv[1]).run(process.argv.slice(2));';
+const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
 
 /**
  * Build an isolated Jest configuration enforcing max-lint's coverage rules.
@@ -118,9 +116,7 @@ function runBundledJest(jestConfig: JestConfig, cwd: string): Promise<number> {
         const child = spawn(
             process.execPath,
             [
-                '-e',
-                JEST_BOOTSTRAP_SCRIPT,
-                require.resolve('jest'),
+                RUN_JEST_SCRIPT,
                 '--config',
                 JSON.stringify(jestConfig),
                 '--no-cache',
