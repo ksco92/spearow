@@ -1,56 +1,21 @@
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+
+import * as ts from 'typescript';
 
 import {
     ConfigError,
-    LOCKED_TSCONFIG_FLAGS,
     loadConfig,
     validateTestConfig,
     validateTsconfig,
 } from '../src/config';
+import {
+    cleanupTempDirs,
+    createTempDir,
+    createTempProject,
+} from './helpers';
 
-const tempDirs: string[] = [];
-
-function createTempProject(
-    pkgContent: unknown,
-    files: Record<string, string> = {},
-): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'max-lint-config-'));
-    tempDirs.push(dir);
-
-    if (pkgContent !== undefined) {
-        const serialized = typeof pkgContent === 'string'
-            ? pkgContent
-            : JSON.stringify(pkgContent, null, 2);
-        fs.writeFileSync(path.join(dir, 'package.json'), serialized, 'utf8');
-    }
-
-    for (const [
-        relPath,
-        content,
-    ] of Object.entries(files)) {
-        const fullPath = path.join(dir, relPath);
-        fs.mkdirSync(path.dirname(fullPath), {
-            recursive: true,
-        });
-        fs.writeFileSync(fullPath, content, 'utf8');
-    }
-
-    return dir;
-}
-
-afterEach(() => {
-    while (tempDirs.length > 0) {
-        const dir = tempDirs.pop();
-        if (dir !== undefined) {
-            fs.rmSync(dir, {
-                recursive: true,
-                force: true,
-            });
-        }
-    }
-});
+afterEach(cleanupTempDirs);
 
 describe('loadConfig', () => {
     it('loads a minimal configuration with defaults applied', () => {
@@ -288,7 +253,164 @@ describe('loadConfig', () => {
         expect(() => loadConfig(missingTest)).toThrow(/path "missing-tests" in "testPaths" does not exist/);
     });
 
-    it('validates coverageDir against blank, absolute, root, and parent traversal paths', () => {
+    it('rejects traversal, absolute, drive-relative, and symlink-escape paths across all path keys', () => {
+        const outside = createTempDir('max-lint-outside-');
+        fs.writeFileSync(path.join(outside, 'outside.ts'), 'export {};\n', 'utf8');
+        fs.writeFileSync(path.join(outside, 'tsconfig.json'), '{}', 'utf8');
+
+        const baseFiles = {
+            'src/index.ts': 'export {};\n',
+            'test/index.test.ts': 'export {};\n',
+            'tsconfig.json': '{}',
+        };
+
+        for (const badPath of [
+            '../outside',
+            'sub/../../outside',
+            '/tmp/outside',
+            'C:outside',
+        ]) {
+            const badSrc = createTempProject(
+                {
+                    'max-lint': {
+                        paths: [
+                            badPath,
+                        ],
+                    },
+                },
+                baseFiles,
+            );
+            expect(() => loadConfig(badSrc)).toThrow(ConfigError);
+
+            const badTest = createTempProject(
+                {
+                    'max-lint': {
+                        paths: [
+                            'src',
+                        ],
+                        testPaths: [
+                            badPath,
+                        ],
+                    },
+                },
+                baseFiles,
+            );
+            expect(() => loadConfig(badTest)).toThrow(ConfigError);
+
+            const badTsconfig = createTempProject(
+                {
+                    'max-lint': {
+                        paths: [
+                            'src',
+                        ],
+                        tsconfig: badPath,
+                    },
+                },
+                baseFiles,
+            );
+            expect(() => loadConfig(badTsconfig)).toThrow(ConfigError);
+
+            const badCoverage = createTempProject(
+                {
+                    'max-lint': {
+                        paths: [
+                            'src',
+                        ],
+                        coverageDir: badPath,
+                    },
+                },
+                baseFiles,
+            );
+            expect(() => loadConfig(badCoverage)).toThrow(ConfigError);
+        }
+
+        const symPaths = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'linked-src',
+                    ],
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(outside, path.join(symPaths, 'linked-src'));
+        expect(() => loadConfig(symPaths)).toThrow(/resolves outside the project directory via symlink/);
+
+        const symTestPaths = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    testPaths: [
+                        'linked-test',
+                    ],
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(outside, path.join(symTestPaths, 'linked-test'));
+        expect(() => loadConfig(symTestPaths)).toThrow(/resolves outside the project directory via symlink/);
+
+        const symTsconfig = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    tsconfig: 'linked-tsconfig.json',
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(path.join(outside, 'tsconfig.json'), path.join(symTsconfig, 'linked-tsconfig.json'));
+        expect(() => loadConfig(symTsconfig)).toThrow(/resolves outside the project directory via symlink/);
+
+        const symCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: 'coverage',
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(outside, path.join(symCoverage, 'coverage'));
+        expect(() => loadConfig(symCoverage)).toThrow(/resolves outside the project directory via symlink/);
+
+        const symNestedCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: 'reports/out/nested',
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(outside, path.join(symNestedCoverage, 'reports'));
+        expect(() => loadConfig(symNestedCoverage)).toThrow(/resolves outside the project directory via symlink/);
+
+        const brokenSymCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: 'broken-cov',
+                },
+            },
+            baseFiles,
+        );
+        fs.symlinkSync(path.join(outside, 'does-not-exist'), path.join(brokenSymCoverage, 'broken-cov'));
+        expect(() => loadConfig(brokenSymCoverage)).toThrow(/broken symlink/);
+    });
+
+    it('rejects blank and project-root coverageDir values', () => {
         const baseFiles = {
             'src/index.ts': 'export {};\n',
             'tsconfig.json': '{}',
@@ -297,9 +419,6 @@ describe('loadConfig', () => {
         for (const badDir of [
             '',
             '   ',
-            '/tmp/coverage',
-            '../coverage',
-            'sub/../../outside',
             '.',
             './',
         ]) {
@@ -524,15 +643,6 @@ describe('validateTsconfig', () => {
         'noImplicitReturns',
     ] as const;
 
-    it('exports all four locked tsconfig flags', () => {
-        expect(LOCKED_TSCONFIG_FLAGS).toEqual([
-            'strict',
-            'noImplicitAny',
-            'strictNullChecks',
-            'noImplicitReturns',
-        ]);
-    });
-
     it('accepts JSONC comments and locks omitted strictness flags to true', () => {
         const cwd = createTempProject(undefined, {
             'tsconfig.json': [
@@ -635,15 +745,20 @@ describe('validateTsconfig', () => {
         expect(() => validateTsconfig(path.join(cwd, 'sub'), 'tsconfig.json')).toThrow(/base-b\.json/);
     });
 
-    it('walks package extends resolved via node_modules', () => {
+    it('rejects locked flag disabled in node_modules package with both main index.js and tsconfig.json', () => {
         const cwd = createTempProject(undefined, {
-            'node_modules/fake-tsconfig/tsconfig.json': JSON.stringify({
+            'node_modules/pkg-with-main/package.json': JSON.stringify({
+                name: 'pkg-with-main',
+                main: 'index.js',
+            }),
+            'node_modules/pkg-with-main/index.js': 'module.exports = {};\n',
+            'node_modules/pkg-with-main/tsconfig.json': JSON.stringify({
                 compilerOptions: {
                     strictNullChecks: false,
                 },
             }),
             'tsconfig.json': JSON.stringify({
-                extends: 'fake-tsconfig',
+                extends: 'pkg-with-main',
             }),
         });
 
@@ -651,7 +766,59 @@ describe('validateTsconfig', () => {
         expect(() => validateTsconfig(cwd, 'tsconfig.json')).toThrow(/strictNullChecks: false/);
     });
 
-    it('rejects unreadable, syntactically invalid, and circular tsconfigs', () => {
+    it('rejects locked flag disabled in node_modules package using package.json tsconfig field', () => {
+        const cwd = createTempProject(undefined, {
+            'node_modules/pkg-custom-tsconfig/package.json': JSON.stringify({
+                name: 'pkg-custom-tsconfig',
+                tsconfig: './custom.json',
+            }),
+            'node_modules/pkg-custom-tsconfig/custom.json': JSON.stringify({
+                compilerOptions: {
+                    noImplicitAny: false,
+                },
+            }),
+            'tsconfig.json': JSON.stringify({
+                extends: 'pkg-custom-tsconfig',
+            }),
+        });
+
+        expect(() => validateTsconfig(cwd, 'tsconfig.json')).toThrow(ConfigError);
+        expect(() => validateTsconfig(cwd, 'tsconfig.json')).toThrow(/noImplicitAny: false/);
+    });
+
+    it('rejects locked flag disabled via relative directory extends ".." alongside index.js', () => {
+        const cwd = createTempProject(undefined, {
+            'index.js': 'module.exports = {};\n',
+            'tsconfig.json': JSON.stringify({
+                compilerOptions: {
+                    noImplicitReturns: false,
+                },
+            }),
+            'sub/tsconfig.json': JSON.stringify({
+                extends: '..',
+            }),
+        });
+
+        expect(() => validateTsconfig(path.join(cwd, 'sub'), 'tsconfig.json')).toThrow(ConfigError);
+        expect(() => validateTsconfig(path.join(cwd, 'sub'), 'tsconfig.json')).toThrow(/noImplicitReturns: false/);
+    });
+
+    it('enforces containment on direct validateTsconfig calls', () => {
+        const outside = createTempDir('max-lint-ts-outside-');
+        fs.writeFileSync(path.join(outside, 'outside.json'), '{}', 'utf8');
+
+        const cwd = createTempProject(undefined, {
+            'tsconfig.json': '{}',
+        });
+        fs.symlinkSync(path.join(outside, 'outside.json'), path.join(cwd, 'link.json'));
+
+        expect(() => validateTsconfig(cwd, '../outside.json')).toThrow(ConfigError);
+        expect(() => validateTsconfig(cwd, path.join(outside, 'outside.json'))).toThrow(ConfigError);
+        expect(() => validateTsconfig(cwd, 'link.json')).toThrow(/via symlink/);
+        expect(() => validateTsconfig(path.join(cwd, 'missing-dir'), 'tsconfig.json')).toThrow(/does not exist/);
+    });
+
+    it('rejects unreadable, syntactically invalid, circular, and fail-closed tsconfigs', () => {
         const cwd = createTempProject(undefined, {
             'bad-json.json': '{ "compilerOptions": ',
             'bad-option.json': JSON.stringify({
@@ -665,11 +832,34 @@ describe('validateTsconfig', () => {
             'cycle-b.json': JSON.stringify({
                 extends: './cycle-a.json',
             }),
+            'valid.json': JSON.stringify({
+                compilerOptions: {
+                    strict: true,
+                },
+            }),
         });
 
         expect(() => validateTsconfig(cwd, 'missing.json')).toThrow(/failed to read tsconfig/);
-        expect(() => validateTsconfig(cwd, 'bad-json.json')).toThrow(/failed to read tsconfig/);
+        expect(() => validateTsconfig(cwd, 'bad-json.json')).toThrow(/invalid tsconfig/);
         expect(() => validateTsconfig(cwd, 'bad-option.json')).toThrow(/invalid tsconfig/);
         expect(() => validateTsconfig(cwd, 'cycle-a.json')).toThrow(/invalid tsconfig/);
+
+        const realReadFile = ts.sys.readFile.bind(ts.sys);
+        const validPath = fs.realpathSync(path.join(cwd, 'valid.json'));
+        let reads = 0;
+        const readSpy = jest.spyOn(ts.sys, 'readFile').mockImplementation((filePath, encoding) => {
+            if (filePath === validPath) {
+                reads += 1;
+                if (reads > 1) {
+                    return undefined;
+                }
+            }
+            return realReadFile(filePath, encoding);
+        });
+        try {
+            expect(() => validateTsconfig(cwd, 'valid.json')).toThrow(/failed to read tsconfig/);
+        } finally {
+            readSpy.mockRestore();
+        }
     });
 });

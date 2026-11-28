@@ -39,10 +39,7 @@ export interface MaxLintConfig {
     perFileIgnores: Record<string, string[]>;
 }
 
-/**
- * TypeScript compiler flags that max-lint refuses to allow disabled.
- */
-export const LOCKED_TSCONFIG_FLAGS = [
+const LOCKED_TSCONFIG_FLAGS = [
     'strict',
     'noImplicitAny',
     'strictNullChecks',
@@ -75,6 +72,78 @@ function isExistingFile(filePath: string): boolean {
     } catch {
         return false;
     }
+}
+
+function isEscapingRelative(rel: string): boolean {
+    return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+function resolveProjectRoot(cwd: string): string {
+    try {
+        return fs.realpathSync(cwd);
+    } catch {
+        throw new ConfigError(`project directory "${cwd}" does not exist.`);
+    }
+}
+
+function checkAncestorSymlinks(
+    rootReal: string,
+    resolved: string,
+    rawPath: string,
+    key: string,
+): void {
+    let probe = resolved;
+    while (true) {
+        let stat: fs.Stats | undefined;
+        try {
+            stat = fs.lstatSync(probe);
+        } catch {
+            stat = undefined;
+        }
+        if (stat !== undefined) {
+            let realProbe: string;
+            try {
+                realProbe = fs.realpathSync(probe);
+            } catch {
+                throw new ConfigError(`"${key}" entry "${rawPath}" contains a broken symlink.`);
+            }
+            if (isEscapingRelative(path.relative(rootReal, realProbe))) {
+                throw new ConfigError(
+                    `"${key}" entry "${rawPath}" resolves outside the project directory via symlink.`,
+                );
+            }
+            return;
+        }
+        probe = path.dirname(probe);
+    }
+}
+
+function resolveContainedPath(
+    rootReal: string,
+    rawPath: string,
+    key: string,
+    allowRoot: boolean,
+): string {
+    if (
+        path.isAbsolute(rawPath) ||
+        rawPath.split(/[\\/]/).includes('..') ||
+        /^[A-Za-z]:/.test(rawPath)
+    ) {
+        throw new ConfigError(
+            `"${key}" entry "${rawPath}" must be a relative path inside the project without ".." traversal.`,
+        );
+    }
+
+    const resolved = path.resolve(rootReal, rawPath);
+    const rel = path.relative(rootReal, resolved);
+    if (isEscapingRelative(rel) || (!allowRoot && rel === '')) {
+        throw new ConfigError(
+            `"${key}" entry "${rawPath}" must stay inside the project directory.`,
+        );
+    }
+
+    checkAncestorSymlinks(rootReal, resolved, rawPath, key);
+    return resolved;
 }
 
 function parseStringArray(
@@ -174,9 +243,14 @@ function parsePerFileIgnores(raw: unknown): Record<string, string[]> {
     return Object.fromEntries(entries);
 }
 
-function assertPathsExist(cwd: string, entries: string[], key: string): void {
+function assertContainedPathsExist(
+    rootReal: string,
+    cwd: string,
+    entries: string[],
+    key: string,
+): void {
     for (const entry of entries) {
-        const resolved = path.resolve(cwd, entry);
+        const resolved = resolveContainedPath(rootReal, entry, key, true);
         if (!fs.existsSync(resolved)) {
             throw new ConfigError(
                 `path "${entry}" in "${key}" does not exist relative to ${cwd}.`,
@@ -185,83 +259,7 @@ function assertPathsExist(cwd: string, entries: string[], key: string): void {
     }
 }
 
-function resolveExtendsPath(fromFile: string, specifier: string): string | undefined {
-    const dir = path.dirname(fromFile);
-    if (specifier.startsWith('./') || specifier.startsWith('../') || path.isAbsolute(specifier)) {
-        const base = path.resolve(dir, specifier);
-        return isExistingFile(base) ? base : `${base}.json`;
-    }
-
-    const pkgCandidates = [
-        specifier,
-        `${specifier}.json`,
-        `${specifier}/tsconfig.json`,
-    ];
-    for (const candidate of pkgCandidates) {
-        try {
-            return require.resolve(candidate, {
-                paths: [
-                    dir,
-                ],
-            });
-        } catch {
-            // Try the next candidate form.
-        }
-    }
-
-    return undefined;
-}
-
-function checkExtendsChain(
-    cwd: string,
-    filePath: string,
-    visited: Set<string>,
-): void {
-    const canonical = path.resolve(filePath);
-    if (visited.has(canonical)) {
-        return;
-    }
-    visited.add(canonical);
-
-    const readResult = ts.readConfigFile(canonical, ts.sys.readFile);
-    const configObj = readResult.config as Record<string, unknown>;
-    const rawOptions = configObj.compilerOptions;
-    if (isPlainObject(rawOptions)) {
-        const rel = path.relative(cwd, canonical);
-        const displayPath = rel.startsWith('..') ? canonical : rel;
-        for (const flag of LOCKED_TSCONFIG_FLAGS) {
-            if (rawOptions[flag] === false) {
-                throw new ConfigError(
-                    `tsconfig "${displayPath}" sets "${flag}: false", which is forbidden by max-lint; remove "${flag}" or set it to true.`,
-                );
-            }
-        }
-    }
-
-    const rawExtends = configObj.extends;
-    const extendsList = typeof rawExtends === 'string'
-        ? [
-            rawExtends,
-        ]
-        : Array.isArray(rawExtends)
-            ? rawExtends.filter((item): item is string => typeof item === 'string')
-            : [];
-
-    for (const specifier of extendsList) {
-        const target = resolveExtendsPath(canonical, specifier);
-        if (target !== undefined) {
-            checkExtendsChain(cwd, target, visited);
-        }
-    }
-}
-
-/**
- * Load and validate the `"max-lint"` configuration from `package.json` in `cwd`.
- *
- * @param cwd - Project root directory containing `package.json`.
- * @returns Validated configuration with defaults applied.
- */
-export function loadConfig(cwd: string): MaxLintConfig {
+function readMaxLintSection(cwd: string): Record<string, unknown> {
     const pkgPath = path.join(cwd, 'package.json');
     let rawText: string;
     try {
@@ -302,6 +300,19 @@ export function loadConfig(cwd: string): MaxLintConfig {
         }
     }
 
+    return rawSection;
+}
+
+/**
+ * Load and validate the `"max-lint"` configuration from `package.json` in `cwd`.
+ *
+ * @param cwd - Project root directory containing `package.json`.
+ * @returns Validated configuration with defaults applied.
+ */
+export function loadConfig(cwd: string): MaxLintConfig {
+    const rawSection = readMaxLintSection(cwd);
+    const rootReal = resolveProjectRoot(cwd);
+
     const paths = parseStringArray(rawSection.paths, 'paths', true);
     const testPaths = parseStringArray(rawSection.testPaths, 'testPaths', false);
     const coverageSource = parseStringArray(rawSection.coverageSource, 'coverageSource', false);
@@ -313,20 +324,12 @@ export function loadConfig(cwd: string): MaxLintConfig {
     const preset = parsePreset(rawSection.preset);
     const perFileIgnores = parsePerFileIgnores(rawSection.perFileIgnores);
 
-    assertPathsExist(cwd, paths, 'paths');
-    assertPathsExist(cwd, testPaths, 'testPaths');
+    assertContainedPathsExist(rootReal, cwd, paths, 'paths');
+    assertContainedPathsExist(rootReal, cwd, testPaths, 'testPaths');
+    resolveContainedPath(rootReal, coverageDir, 'coverageDir', false);
 
-    if (
-        path.isAbsolute(coverageDir) ||
-        coverageDir.split(/[\\/]/).includes('..') ||
-        path.relative(path.resolve(cwd), path.resolve(cwd, coverageDir)) === ''
-    ) {
-        throw new ConfigError(
-            `"coverageDir" must be a relative path inside the project without ".." traversal (got "${coverageDir}").`,
-        );
-    }
-
-    if (!isExistingFile(path.resolve(cwd, tsconfig))) {
+    const resolvedTsconfig = resolveContainedPath(rootReal, tsconfig, 'tsconfig', false);
+    if (!isExistingFile(resolvedTsconfig)) {
         throw new ConfigError(
             `tsconfig file "${tsconfig}" does not exist relative to ${cwd}.`,
         );
@@ -373,15 +376,16 @@ export function validateTestConfig(config: MaxLintConfig): void {
  * @returns Parsed TypeScript command line with locked strictness options enabled.
  */
 export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommandLine {
-    const configPath = path.resolve(cwd, relPath);
-    const readResult = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (readResult.error) {
-        const message = ts.flattenDiagnosticMessageText(readResult.error.messageText, '\n');
-        throw new ConfigError(`failed to read tsconfig "${relPath}": ${message}`);
+    const rootReal = resolveProjectRoot(cwd);
+    const resolvedPath = resolveContainedPath(rootReal, relPath, 'tsconfig', false);
+    if (!isExistingFile(resolvedPath)) {
+        throw new ConfigError(`failed to read tsconfig "${relPath}": file does not exist.`);
     }
 
-    const parsed = ts.parseJsonConfigFileContent(
-        readResult.config,
+    const configPath = fs.realpathSync(resolvedPath);
+    const configSourceFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
+    const parsed = ts.parseJsonSourceFileConfigFileContent(
+        configSourceFile,
         ts.sys,
         path.dirname(configPath),
         undefined,
@@ -396,7 +400,35 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
         throw new ConfigError(`invalid tsconfig "${relPath}": ${messages}`);
     }
 
-    checkExtendsChain(cwd, configPath, new Set<string>());
+    const chain = new Set<string>([
+        configPath,
+        ...(configSourceFile.extendedSourceFiles ?? []),
+    ]);
+
+    for (const filePath of chain) {
+        const readResult = ts.readConfigFile(filePath, ts.sys.readFile);
+        if (readResult.error || !isPlainObject(readResult.config)) {
+            const detail = readResult.error
+                ? ts.flattenDiagnosticMessageText(readResult.error.messageText, '\n')
+                : 'config must be a JSON object';
+            throw new ConfigError(`failed to read tsconfig "${filePath}": ${detail}`);
+        }
+
+        const rawOptions = readResult.config.compilerOptions;
+        if (!isPlainObject(rawOptions)) {
+            continue;
+        }
+
+        const rel = path.relative(rootReal, filePath);
+        const displayPath = isEscapingRelative(rel) ? filePath : rel;
+        for (const flag of LOCKED_TSCONFIG_FLAGS) {
+            if (rawOptions[flag] === false) {
+                throw new ConfigError(
+                    `tsconfig "${displayPath}" sets "${flag}: false", which is forbidden by max-lint; remove "${flag}" or set it to true.`,
+                );
+            }
+        }
+    }
 
     parsed.options.strict = true;
     parsed.options.noImplicitAny = true;

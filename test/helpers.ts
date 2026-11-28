@@ -1,0 +1,68 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+const tempDirs: string[] = [];
+
+/**
+ * Create a tracked temporary directory cleaned up by `cleanupTempDirs`.
+ *
+ * @param prefix - Prefix passed to `fs.mkdtempSync`.
+ * @returns Path to the created temporary directory.
+ */
+export function createTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+}
+
+/**
+ * Create a tracked temporary project directory populated with optional `package.json` and files.
+ *
+ * @param pkgContent - Object or raw string written to `package.json`, or `undefined` to omit it.
+ * @param files - Map of relative file paths to file contents.
+ * @param prefix - Temporary directory name prefix.
+ * @returns Path to the created project directory.
+ */
+export function createTempProject(
+    pkgContent: unknown,
+    files: Record<string, string> = {},
+    prefix = 'max-lint-test-',
+): string {
+    const dir = createTempDir(prefix);
+
+    if (pkgContent !== undefined) {
+        const serialized = typeof pkgContent === 'string'
+            ? pkgContent
+            : JSON.stringify(pkgContent, null, 2);
+        fs.writeFileSync(path.join(dir, 'package.json'), serialized, 'utf8');
+    }
+
+    for (const [
+        relPath,
+        content,
+    ] of Object.entries(files)) {
+        const fullPath = path.join(dir, relPath);
+        fs.mkdirSync(path.dirname(fullPath), {
+            recursive: true,
+        });
+        fs.writeFileSync(fullPath, content, 'utf8');
+    }
+
+    return dir;
+}
+
+/**
+ * Remove every temporary directory created since the previous cleanup.
+ */
+export function cleanupTempDirs(): void {
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop();
+        if (dir !== undefined) {
+            fs.rmSync(dir, {
+                recursive: true,
+                force: true,
+            });
+        }
+    }
+}

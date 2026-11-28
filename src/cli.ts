@@ -19,14 +19,6 @@ export interface CliRunners {
     runTests: (config: MaxLintConfig, cwd: string) => Promise<number>;
 }
 
-/**
- * Output writers used by the CLI.
- */
-export interface CliIo {
-    stdout: (chunk: string) => void;
-    stderr: (chunk: string) => void;
-}
-
 type ParsedCommand =
     | {
         kind: 'version';
@@ -61,62 +53,53 @@ const USAGE = [
 ].join('\n');
 
 const pkgJsonPath = path.resolve(__dirname, '..', 'package.json');
-const pkgMeta = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as {
-    version: string;
-};
+const PACKAGE_VERSION: string = (
+    JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as {
+        version: string;
+    }
+).version;
 
-/**
- * Package version read from `package.json`.
- */
-export const PACKAGE_VERSION: string = pkgMeta.version;
+function runCommand(
+    shouldRunLint: boolean,
+    shouldRunTests: boolean,
+    check: boolean,
+): ParsedCommand {
+    return {
+        kind: 'run',
+        runLint: shouldRunLint,
+        runTests: shouldRunTests,
+        check,
+    };
+}
+
+const SINGLE_ARG_COMMANDS: Record<string, ParsedCommand> = {
+    '--version': {
+        kind: 'version',
+    },
+    '-V': {
+        kind: 'version',
+    },
+    '--help': {
+        kind: 'help',
+    },
+    '-h': {
+        kind: 'help',
+    },
+    '--check': runCommand(true, true, true),
+    lint: runCommand(true, false, false),
+    test: runCommand(false, true, false),
+};
 
 function parseArgs(argv: string[]): ParsedCommand {
     if (argv.length === 0) {
-        return {
-            kind: 'run',
-            runLint: true,
-            runTests: true,
-            check: false,
-        };
+        return runCommand(true, true, false);
     }
 
     if (argv.length === 1) {
         const arg = argv[0];
-        if (arg === '--version' || arg === '-V') {
-            return {
-                kind: 'version',
-            };
+        if (Object.hasOwn(SINGLE_ARG_COMMANDS, arg)) {
+            return SINGLE_ARG_COMMANDS[arg];
         }
-        if (arg === '--help' || arg === '-h') {
-            return {
-                kind: 'help',
-            };
-        }
-        if (arg === '--check') {
-            return {
-                kind: 'run',
-                runLint: true,
-                runTests: true,
-                check: true,
-            };
-        }
-        if (arg === 'lint') {
-            return {
-                kind: 'run',
-                runLint: true,
-                runTests: false,
-                check: false,
-            };
-        }
-        if (arg === 'test') {
-            return {
-                kind: 'run',
-                runLint: false,
-                runTests: true,
-                check: false,
-            };
-        }
-
         const label = arg.startsWith('-') ? 'option' : 'command';
         return {
             kind: 'error',
@@ -125,12 +108,7 @@ function parseArgs(argv: string[]): ParsedCommand {
     }
 
     if (argv.length === 2 && argv[0] === 'lint' && argv[1] === '--check') {
-        return {
-            kind: 'run',
-            runLint: true,
-            runTests: false,
-            check: true,
-        };
+        return runCommand(true, false, true);
     }
 
     if (argv[0] === 'test' && argv.includes('--check')) {
@@ -152,31 +130,26 @@ function parseArgs(argv: string[]): ParsedCommand {
  * @param argv - Command-line arguments excluding node and script path.
  * @param cwd - Working directory containing `package.json`.
  * @param runners - Optional runner overrides for lint and test execution.
- * @param io - Optional stdout and stderr writers.
  * @returns Process exit code (`0` pass, `1` check failure, `2` usage or config error).
  */
 export async function main(
     argv: string[] = process.argv.slice(2),
     cwd: string = process.cwd(),
     runners: Partial<CliRunners> = {},
-    io: Partial<CliIo> = {},
 ): Promise<number> {
-    const stdout = io.stdout ?? process.stdout.write.bind(process.stdout);
-    const stderr = io.stderr ?? process.stderr.write.bind(process.stderr);
-
     const parsed = parseArgs(argv);
     if (parsed.kind === 'version') {
-        stdout(`max-lint ${PACKAGE_VERSION}\n`);
+        process.stdout.write(`max-lint ${PACKAGE_VERSION}\n`);
         return 0;
     }
 
     if (parsed.kind === 'help') {
-        stdout(USAGE);
+        process.stdout.write(USAGE);
         return 0;
     }
 
     if (parsed.kind === 'error') {
-        stderr(`max-lint: ${parsed.message}\n`);
+        process.stderr.write(`max-lint: ${parsed.message}\n`);
         return 2;
     }
 
@@ -206,7 +179,7 @@ export async function main(
         return 0;
     } catch (error: unknown) {
         if (error instanceof ConfigError) {
-            stderr(`max-lint: ${error.message}\n`);
+            process.stderr.write(`max-lint: ${error.message}\n`);
             return 2;
         }
         throw error;
