@@ -1,17 +1,96 @@
-import type { MaxLintConfig } from './config';
+import * as fs from 'node:fs';
+
+import {
+    ESLint,
+} from 'eslint';
+import * as ts from 'typescript';
+
+import {
+    ConfigError,
+    type MaxLintConfig,
+    validateTsconfig,
+} from './config';
+import {
+    buildEslintConfig,
+} from './eslint-config';
+
+function runTypeCheck(cwd: string, tsconfig: string): number {
+    const parsed = validateTsconfig(cwd, tsconfig);
+    const program = ts.createProgram(parsed.fileNames, {
+        ...parsed.options,
+        noEmit: true,
+        strict: true,
+        noImplicitAny: true,
+        strictNullChecks: true,
+        noImplicitReturns: true,
+    });
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+
+    if (diagnostics.length === 0) {
+        return 0;
+    }
+
+    const formatHost: ts.FormatDiagnosticsHost = {
+        getCurrentDirectory: () => cwd,
+        getCanonicalFileName: (fileName) => fileName,
+        getNewLine: () => ts.sys.newLine,
+    };
+    process.stderr.write(ts.formatDiagnosticsWithColorAndContext(diagnostics, formatHost));
+    return 1;
+}
 
 /**
  * Run ESLint and TypeScript type-checking for the configured project.
  *
- * @param _config - Loaded max-lint configuration.
- * @param _cwd - Project root directory.
- * @param _check - When true, report issues without autofixing.
- * @returns Exit code (`0` on success, `1` on lint or type errors, `2` on config errors).
+ * @param config - Loaded max-lint configuration.
+ * @param cwd - Project root directory.
+ * @param check - When true, report issues without autofixing.
+ * @returns Exit code (`0` on success, `1` on lint or type errors).
  */
 export async function runLint(
-    _config: MaxLintConfig,
-    _cwd: string,
-    _check: boolean,
+    config: MaxLintConfig,
+    cwd: string,
+    check: boolean,
 ): Promise<number> {
-    throw new Error('lint runner is not implemented yet');
+    const resolvedCwd = fs.realpathSync(cwd);
+    const overrideConfig = await buildEslintConfig(config, resolvedCwd);
+
+    const eslint = new ESLint({
+        cwd: resolvedCwd,
+        overrideConfigFile: true,
+        overrideConfig,
+        fix: !check,
+        errorOnUnmatchedPattern: false,
+        warnIgnored: false,
+    });
+
+    const results = await eslint.lintFiles([
+        ...config.paths,
+        ...config.testPaths,
+    ]);
+
+    if (results.length === 0) {
+        throw new ConfigError(
+            'no TypeScript files found under "paths" and "testPaths"; check your "max-lint" config.',
+        );
+    }
+
+    if (!check) {
+        await ESLint.outputFixes(results);
+    }
+
+    const formatter = await eslint.loadFormatter('stylish');
+    const formatted = await formatter.format(results);
+    if (formatted.length > 0) {
+        process.stdout.write(formatted);
+    }
+
+    const hasLintProblems = results.some(
+        (result) => result.errorCount > 0 || result.fatalErrorCount > 0 || result.warningCount > 0,
+    );
+    if (hasLintProblems) {
+        return 1;
+    }
+
+    return runTypeCheck(resolvedCwd, config.tsconfig);
 }

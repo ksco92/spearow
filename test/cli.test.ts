@@ -7,12 +7,10 @@ import {
     main,
 } from '../src/cli';
 import { ConfigError } from '../src/config';
-import { runLint } from '../src/lint';
 import {
     cleanupTempDirs,
     createTempDir,
     createTempProject,
-    makeConfig,
     withCapturedStdio,
 } from './helpers';
 
@@ -366,13 +364,7 @@ describe('CLI command routing and validation order', () => {
     });
 });
 
-describe('placeholder runners and bin entry point', () => {
-    it('default lint placeholder rejects clearly until implemented', async () => {
-        await expect(runLint(makeConfig(), process.cwd(), false)).rejects.toThrow(
-            'lint runner is not implemented yet',
-        );
-    });
-
+describe('bin entry point', () => {
     it('compiles cleanly into a temp package layout and executes bin/max-lint.js', () => {
         const repoRoot = path.resolve(__dirname, '..');
         const tempPkg = createTempDir('max-lint-bin-');
