@@ -39,14 +39,12 @@ export interface MaxLintConfig {
     perFileIgnores: Record<string, string[]>;
 }
 
-const LOCKED_TSCONFIG_FLAGS = [
+const LOCKED_TSCONFIG_FLAGS = new Set<string>([
     'strict',
     'noImplicitAny',
     'strictNullChecks',
     'noImplicitReturns',
-] as const;
-
-const LOCKED_TSCONFIG_FLAG_SET = new Set<string>(LOCKED_TSCONFIG_FLAGS);
+]);
 
 const KNOWN_KEYS = new Set<string>([
     'paths',
@@ -424,7 +422,7 @@ function assertNoDisabledLockedFlags(rootReal: string, filePath: string): void {
             const optName = getPropertyNameText(opt.name);
             if (
                 optName !== undefined &&
-                LOCKED_TSCONFIG_FLAG_SET.has(optName) &&
+                LOCKED_TSCONFIG_FLAGS.has(optName) &&
                 opt.initializer.kind === ts.SyntaxKind.FalseKeyword
             ) {
                 throw new ConfigError(
@@ -474,14 +472,6 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
 
     for (const filePath of chain) {
         assertNoDisabledLockedFlags(rootReal, filePath);
-    }
-
-    for (const flag of LOCKED_TSCONFIG_FLAGS) {
-        if (parsed.options[flag] === false) {
-            throw new ConfigError(
-                `tsconfig "${relPath}" resolves "${flag}: false", which is forbidden by max-lint; remove "${flag}" or set it to true.`,
-            );
-        }
     }
 
     parsed.options.strict = true;
