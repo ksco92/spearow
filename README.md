@@ -186,33 +186,33 @@ Ran all test suites.
 
 ## Configuration
 
-Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown keys fail with exit code `2`.
+Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown keys or paths escaping the project (including via symlinks) fail with exit code `2`.
 
 | Key | Type | Required / Default | Meaning |
 | --- | --- | --- | --- |
-| `paths` | `string[]` | Required (non-empty) | Source directories or files passed to ESLint. |
-| `testPaths` | `string[]` | Optional (`[]`); required for `test` and bare `max-lint` | Test directories passed to ESLint and Jest `roots`. |
+| `paths` | `string[]` | Required (non-empty) | Project-relative source directories or files passed to ESLint. |
+| `testPaths` | `string[]` | Optional (`[]`); required for `test` and bare `max-lint` | Project-relative test files or directories passed to ESLint and Jest `testMatch`. |
 | `coverageSource` | `string[]` | Optional (`[]`); required for `test` and bare `max-lint` | Glob patterns passed to Jest `collectCoverageFrom`. |
 | `coverageOmit` | `string[]` | Optional (`[]`) | Glob patterns excluded from Jest coverage (`!<glob>`). |
-| `coverageDir` | `string` | Optional (`"coverage"`) | Relative directory inside the project for coverage reports (no `..` traversal or `.`). |
+| `coverageDir` | `string` | Optional (`"coverage"`) | Relative directory inside the project (no `..` traversal or root `.`) for coverage reports. |
 | `exclude` | `string[]` | Optional (`[]`) | Extra ESLint `ignores` globs appended after built-in ignores. |
-| `tsconfig` | `string` | Optional (`"tsconfig.json"`) | Project-relative TypeScript config validated and passed to ESLint, `tsc`, and `ts-jest`. |
+| `tsconfig` | `string` | Optional (`"tsconfig.json"`) | Project-relative TypeScript config inside the project, validated and passed to ESLint, `tsc`, and `ts-jest`. |
 | `preset` | `"node" \| "react"` | Optional (`"node"`) | Selects Node rules/`node` Jest env or adds React ESLint/hooks rules, browser globals, and `jsdom`. |
 | `assertFunctions` | `string[]` | Optional (`[]`) | Extra assertion function patterns allowed by `jest/expect-expect`. |
 | `perFileIgnores` | `Record<string, string[]>` | Optional (`{}`) | Relative file globs mapped to non-empty lists of ESLint rule IDs to disable. |
 
 ## Bundled style and rules
 
-`max-lint` pins ESLint 10, TypeScript `6.0.3`, `@typescript-eslint`, Jest 30, `ts-jest`, and all bundled plugins to exact versions in [`package.json`](package.json). Any `eslint.config.*`, `jest.config.*`, or `package.json` `"jest"` config in the target project is ignored.
+`max-lint` pins ESLint 10, TypeScript `6.0.3`, `@typescript-eslint`, Jest 30, `ts-jest`, and all bundled plugins to exact versions in [`package.json`](package.json). Any `eslint.config.*`, `jest.config.*`, or `package.json` `"jest"` config in the target project is ignored, and built-in ignores skip `**/*.js`, `**/*.mjs`, `**/*.cjs`, `**/*.d.ts`, `node_modules/**`, `dist/**`, `build/**`, `coverage/**`, `cdk.out/**`, and `.cdk.staging/**`.
 
 - **Formatting and JS rules:** 4-space indentation, single quotes, trailing commas on multiline syntax, multiline object/array rules (`array-bracket-newline` minItems 1, `array-element-newline` minItems 2, `object-curly-newline` minProperties 1, `object-property-newline`), `max-depth` 4, `no-warning-comments` (`todo`, `fixme`, `xxx`, `hack` in non-test files), and errors on unused `eslint-disable` directives.
 - **TypeScript:** `@typescript-eslint` recommended rules plus `no-explicit-any`, `no-floating-promises`, `no-misused-promises`, `explicit-module-boundary-types`, and `no-unused-vars` allowing `_`-prefixed names, followed by `tsc --noEmit`.
 - **Imports (`import-x`):** `no-cycle`, `no-duplicates`, and `order` with blank lines between `builtin`, `external`, `internal`, and relative groups.
 - **JSDoc (`eslint-plugin-jsdoc`):** requires JSDoc blocks with `@param` and `@returns` descriptions on exported functions, classes, public methods, interfaces, type aliases, and enums.
 - **Tests (`*.test.ts`, `*.test.tsx`):** `eslint-plugin-jest` recommended rules (`jest/expect-expect` with `assertFunctions`), with JSDoc requirements, `explicit-module-boundary-types`, and `no-warning-comments` relaxed.
-- **React (`preset: "react"`):** adds browser globals, JSX parsing, `@eslint-react/eslint-plugin` `recommended-typescript`, `@eslint-react/no-class-component`, `eslint-plugin-react-hooks` (`rules-of-hooks`, `exhaustive-deps`), `react` / `react-*` import grouping, and `jest-environment-jsdom`.
-- **Locked `tsconfig` flags:** rejects `false` anywhere in the `extends` chain for `strict`, `noImplicitAny`, `strictNullChecks`, and `noImplicitReturns`, and enables all four during type-checking.
-- **Coverage floor (`test`):** requires 95% global coverage across statements, branches, functions, and lines (`html`, `text-summary`, `text`, `lcov`, `json-summary`) and fails when zero statements are measured.
+- **React (`preset: "react"`):** adds browser globals, JSX parsing, `@eslint-react/eslint-plugin` `recommended-typescript`, `@eslint-react/no-class-component`, `eslint-plugin-react-hooks` (`rules-of-hooks`, `exhaustive-deps`), `{react,react-*,react-*/**}` import grouping, and `jest-environment-jsdom`.
+- **Locked `tsconfig` flags:** rejects `false` anywhere in the `extends` chain (via TypeScript's config parser and AST) for `strict`, `noImplicitAny`, `strictNullChecks`, and `noImplicitReturns`, and enables all four during type-checking.
+- **Coverage floor (`test`):** sets Jest `roots` to `['<rootDir>']` so unimported files matching `coverageSource` are measured, requires 95% global coverage across statements, branches, functions, and lines (`html`, `text-summary`, `text`, `lcov`, `json-summary`), and fails when zero statements are measured.
 
 ## Commands and exit codes
 
