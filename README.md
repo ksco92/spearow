@@ -2,12 +2,13 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/ksco92/spearow/ci.yml?branch=main&label=CI)](https://github.com/ksco92/spearow/actions/workflows/ci.yml)
 [![coverage](https://codecov.io/gh/ksco92/spearow/branch/main/graph/badge.svg)](https://codecov.io/gh/ksco92/spearow)
+[![npm](https://img.shields.io/npm/v/max-lint.svg)](https://www.npmjs.com/package/max-lint)
 [![last commit](https://img.shields.io/github/last-commit/ksco92/spearow.svg)](https://github.com/ksco92/spearow/commits/main)
 [![license](https://img.shields.io/github/license/ksco92/spearow.svg)](LICENSE)
 
 **One command that runs ESLint, TypeScript type-checking, and Jest with a single shared configuration.** Every tool is pinned to an exact version.
 
-Status (November 2026): max-lint 0.1.0 is ready for initial npm release. The `lint` command runs ESLint and TypeScript strict type-checking with the bundled rules, the `test` command runs Jest with a 95% coverage floor, and a bare `max-lint` runs both.
+Status (November 2026): max-lint 0.1.x is published on [npm](https://www.npmjs.com/package/max-lint). The `lint` command runs ESLint and TypeScript strict type-checking with the bundled rules, the `test` command runs Jest with a 95% coverage floor, and a bare `max-lint` runs both.
 
 ## Contents
 
@@ -24,13 +25,9 @@ Status (November 2026): max-lint 0.1.0 is ready for initial npm release. The `li
 
 Requires Node.js 22.14 or newer.
 
-Not yet published on npm. Once published, install with:
-
 ```sh
 npm install --save-dev max-lint
 ```
-
-From a local clone: `npm run build && npm pack`, then install the generated tarball as a dev dependency.
 
 ## Usage
 
