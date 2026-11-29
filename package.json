@@ -1,12 +1,12 @@
 {
   "name": "max-lint",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One command that runs ESLint, TypeScript type-checking, and Jest with a single shared configuration.",
   "license": "MIT",
   "author": "Rodrigo Carvajal",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ksco92/spearow.git"
+    "url": "git+https://github.com/ksco92/spearow.git"
   },
   "homepage": "https://github.com/ksco92/spearow#readme",
   "bugs": {
