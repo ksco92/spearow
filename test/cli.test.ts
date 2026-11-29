@@ -1,4 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import {
+    execFileSync,
+} from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -6,7 +8,9 @@ import {
     type CliRunners,
     main,
 } from '../src/cli';
-import { ConfigError } from '../src/config';
+import {
+    ConfigError,
+} from '../src/config';
 import {
     cleanupTempDirs,
     createTempDir,

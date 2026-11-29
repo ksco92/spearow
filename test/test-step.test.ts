@@ -1,9 +1,15 @@
-import { EventEmitter } from 'node:events';
+import {
+    EventEmitter,
+} from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { main } from '../src/cli';
-import { ConfigError } from '../src/config';
+import {
+    main,
+} from '../src/cli';
+import {
+    ConfigError,
+} from '../src/config';
 import {
     COVERAGE_THRESHOLD,
     buildJestConfig,
@@ -305,7 +311,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
+        const {
+            result,
+        } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
 
         expect(result).toBe(1);
     });
@@ -329,7 +337,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
+        const {
+            result,
+        } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
 
         expect(result).toBe(1);
     });
@@ -347,7 +357,9 @@ describe('runTests real-fixture integration', () => {
         });
         const relCwd = path.relative(process.cwd(), cwd);
 
-        const { result } = await withCapturedStdio(() => runTests(makeConfig(), relCwd));
+        const {
+            result,
+        } = await withCapturedStdio(() => runTests(makeConfig(), relCwd));
 
         expect(result).toBe(0);
     });
@@ -363,7 +375,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
+        const {
+            result,
+        } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
 
         expect(result).toBe(1);
     });
@@ -427,7 +441,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() =>
+        const {
+            result,
+        } = await withCapturedStdio(() =>
             runTests(
                 makeConfig({
                     coverageDir: 'build/coverage',
@@ -457,7 +473,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() =>
+        const {
+            result,
+        } = await withCapturedStdio(() =>
             runTests(
                 makeConfig({
                     preset: 'react',
@@ -509,7 +527,9 @@ describe('runTests real-fixture integration', () => {
             ].join('\n'),
         });
 
-        const { result } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
+        const {
+            result,
+        } = await withCapturedStdio(() => runTests(makeConfig(), cwd));
 
         expect(result).toBe(1);
     });

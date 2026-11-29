@@ -8,8 +8,12 @@ import {
     validateTestConfig,
     validateTsconfig,
 } from './config';
-import { runLint } from './lint';
-import { runTests } from './test-step';
+import {
+    runLint,
+} from './lint';
+import {
+    runTests,
+} from './test-step';
 
 /**
  * Runner callbacks invoked by the CLI for lint and test steps.
