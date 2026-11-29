@@ -1,18 +1,6 @@
 # spearow (`max-lint`)
 
-## Verification before PRs
-
-Run all checks locally before opening or updating a pull request:
-
-```sh
-npm run build && npm run lint && npm test && npm pack --dry-run
-```
-
-`max-lint` self-hosts on this repository via the `"max-lint"` section in `package.json`; do not add root `eslint.config.*` or `jest.config.*` files.
-
-## Dependency pinning
-
-Pin every entry in `dependencies` and `devDependencies` in `package.json` to an exact version with no `^` or `~` range specifiers (`npm install --save-exact`).
+Follow [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, verification commands, and exact dependency pinning; do not add root `eslint.config.*` or `jest.config.*` files.
 
 ## Versioning (semver `0.y.z`)
 

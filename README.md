@@ -24,9 +24,13 @@ Status (November 2026): max-lint 0.1.0 is ready for initial npm release. The `li
 
 Requires Node.js 22.14 or newer.
 
+Not yet published on npm. Once published, install with:
+
 ```sh
 npm install --save-dev max-lint
 ```
+
+From a local clone: `npm run build && npm pack`, then install the generated tarball as a dev dependency.
 
 ## Usage
 
@@ -153,35 +157,10 @@ Time:        <seconds> s
 Ran all test suites.
 ```
 
-Run lint (with autofix) followed by tests in one command:
+Run lint (with autofix) followed by tests in one command (exits `0` with the same Jest summary once lint passes):
 
 ```sh
 npx max-lint
-```
-
-```text
-PASS test/stock.test.ts
-  formatHolding
-    ✓ formats symbol and share count (1 ms)
-
-
-=============================== Coverage summary ===============================
-Statements   : 100% ( 3/3 )
-Branches     : 100% ( 0/0 )
-Functions    : 100% ( 1/1 )
-Lines        : 100% ( 3/3 )
-================================================================================
-----------|---------|----------|---------|---------|-------------------
-File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s 
-----------|---------|----------|---------|---------|-------------------
-All files |     100 |      100 |     100 |     100 |                   
- stock.ts |     100 |      100 |     100 |     100 |                   
-----------|---------|----------|---------|---------|-------------------
-Test Suites: 1 passed, 1 total
-Tests:       1 passed, 1 total
-Snapshots:   0 total
-Time:        <seconds> s
-Ran all test suites.
 ```
 
 ## Configuration
@@ -203,7 +182,7 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 
 ## Bundled style and rules
 
-`max-lint` pins ESLint 10, TypeScript `6.0.3`, `@typescript-eslint`, Jest 30, `ts-jest`, and all bundled plugins to exact versions in [`package.json`](package.json). Any `eslint.config.*`, `jest.config.*`, or `package.json` `"jest"` config in the target project is ignored, and built-in ignores skip `**/*.js`, `**/*.mjs`, `**/*.cjs`, `**/*.d.ts`, `node_modules/**`, `dist/**`, `build/**`, `coverage/**`, `cdk.out/**`, and `.cdk.staging/**`.
+`max-lint` pins ESLint 10, TypeScript, `@typescript-eslint`, Jest 30, `ts-jest`, and all bundled plugins to exact versions in [`package.json`](package.json). Any `eslint.config.*`, `jest.config.*`, or `package.json` `"jest"` config in the target project is ignored, and built-in ignores skip `**/*.js`, `**/*.mjs`, `**/*.cjs`, `**/*.d.ts`, `node_modules/**`, `dist/**`, `build/**`, `coverage/**`, `cdk.out/**`, and `.cdk.staging/**`.
 
 - **Formatting and JS rules:** 4-space indentation, single quotes, trailing commas on multiline syntax, multiline object/array rules (`array-bracket-newline` minItems 1, `array-element-newline` minItems 2, `object-curly-newline` minProperties 1, `object-property-newline`), `max-depth` 4, `no-warning-comments` (`todo`, `fixme`, `xxx`, `hack` in non-test files), and errors on unused `eslint-disable` directives.
 - **TypeScript:** `@typescript-eslint` recommended rules plus `no-explicit-any`, `no-floating-promises`, `no-misused-promises`, `explicit-module-boundary-types`, and `no-unused-vars` allowing `_`-prefixed names, followed by `tsc --noEmit`.
@@ -223,14 +202,14 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 | `max-lint lint` | Run ESLint with autofix, then `tsc --noEmit`. |
 | `max-lint lint --check` | Run ESLint without writing files, then `tsc --noEmit`. |
 | `max-lint test` | Run Jest with coverage enforcement (`--no-cache`). |
-| `max-lint -V`, `--version` | Print the installed version (for example `max-lint 0.1.0`). |
+| `max-lint -V`, `--version` | Print the installed version (`max-lint <version>`). |
 | `max-lint -h`, `--help` | Print CLI usage. |
 
 Exit codes: `0` when all steps pass (or for `-V`/`-h`), `1` on lint, type, test, or coverage failure, and `2` on invalid CLI arguments, invalid `"max-lint"` config, or weakened `tsconfig` flags.
 
 ## Known limitations
 
-- `eslint-plugin-jsx-a11y` is not bundled yet because its peer dependency caps at ESLint 9 while `max-lint` bundles ESLint 10.
+- `eslint-plugin-jsx-a11y` is not bundled yet because its peer dependency caps at ESLint 9.
 - `max-lint test` executes project test code, and `tsconfig` files and `extends` targets are loaded as trusted project configuration.
 - `typescript` is pinned at `6.0.3`, the maximum version supported by `@typescript-eslint` 8.x and `ts-jest` 29.x.
 

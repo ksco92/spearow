@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Node.js `>=22.14` (see `.nvmrc` for the repository's default runtime, Node 24).
+- Node.js `>=22.14` (see `.nvmrc` for the repository's default runtime).
 - npm (included with Node.js).
 
 ## Local setup
@@ -25,12 +25,12 @@ npm pack --dry-run
 
 Available npm scripts:
 
-- `npm run build` — Compile `src/**/*.ts` into `dist/` using `tsconfig.build.json`.
-- `npm run lint` — Run `node bin/max-lint.js lint --check` (ESLint and `tsc` type-checking without writing fixes).
-- `npm run lint:fix` — Run `node bin/max-lint.js lint` to apply ESLint autofixes and re-run type-checking.
-- `npm test` — Run `node bin/max-lint.js test` (Jest with the 95% global coverage floor).
-- `npm run clean` — Remove generated `dist/` and `coverage/` directories.
-- `npm pack --dry-run` — Inspect the files included in the published package tarball.
+- `npm run build`: Compile `src/**/*.ts` into `dist/` using `tsconfig.build.json`.
+- `npm run lint`: Run `node bin/max-lint.js lint --check` (ESLint and `tsc` type-checking without writing fixes).
+- `npm run lint:fix`: Run `node bin/max-lint.js lint` to apply ESLint autofixes and re-run type-checking.
+- `npm test`: Run `node bin/max-lint.js test` (Jest with coverage enforcement).
+- `npm run clean`: Remove generated `dist/` and `coverage/` directories.
+- `npm pack --dry-run`: Inspect the files included in the published package tarball.
 
 `spearow` self-hosts `max-lint` via the `"max-lint"` section in `package.json`, so there are no separate root `eslint.config.*` or `jest.config.*` files.
 
