@@ -272,6 +272,7 @@ function buildTypeScriptConfig(
             parserOptions: {
                 project: tsconfigPath,
                 tsconfigRootDir: cwd,
+                disallowAutomaticSingleRunInference: true,
                 ecmaVersion: 'latest',
                 sourceType: 'module',
                 ...(isReact ? {

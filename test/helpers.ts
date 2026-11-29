@@ -2,7 +2,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import type { MaxLintConfig } from '../src/config';
+import type {
+    MaxLintConfig,
+} from '../src/config';
 
 const tempDirs: string[] = [];
 

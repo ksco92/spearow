@@ -360,6 +360,51 @@ describe('runLint core behavior', () => {
         await expect(runLint(makeConfig(), cwd, false)).rejects.toThrow(ConfigError);
         expect(fs.readFileSync(externalFile, 'utf8')).toBe(externalContent);
     });
+
+    it('autofixes multi-pass lint rules under CI=true without crashing type-aware parsing', async () => {
+        const cwd = createFixture({
+            'src/helper.ts': [
+                '/**',
+                ' * Wrap a formatted string.',
+                ' *',
+                ' * @param text - Input text.',
+                ' * @returns Wrapped text.',
+                ' */',
+                'export function wrap(text: string): string {',
+                '    return text;',
+                '}',
+                '',
+            ].join('\n'),
+            'src/index.ts': [
+                'import { wrap } from "./helper";',
+                '',
+                '/**',
+                ' * Format a promise result with autofixable style violations.',
+                ' *',
+                ' * @returns Promise resolving to formatted text.',
+                ' */',
+                'export async function loadLabel(): Promise<string> {',
+                '  const parts = ["a", "b"];',
+                '  await Promise.resolve();',
+                '  return wrap(parts.join("-"));',
+                '}',
+                '',
+            ].join('\n'),
+        });
+        const previousCi = process.env.CI;
+        process.env.CI = 'true';
+        try {
+            const result = await runCaptured(makeConfig(), cwd, false);
+            expect(result.code).toBe(0);
+            expect(fs.readFileSync(path.join(cwd, 'src', 'index.ts'), 'utf8')).toContain("    return wrap(parts.join('-'));");
+        } finally {
+            if (previousCi === undefined) {
+                delete process.env.CI;
+            } else {
+                process.env.CI = previousCi;
+            }
+        }
+    });
 });
 
 describe('runLint rule categories', () => {

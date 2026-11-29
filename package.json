@@ -42,8 +42,22 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js",
-    "clean": "rm -rf dist coverage"
+    "lint": "node bin/max-lint.js lint --check",
+    "lint:fix": "node bin/max-lint.js lint",
+    "test": "node bin/max-lint.js test",
+    "clean": "rm -rf dist coverage",
+    "prepublishOnly": "npm run build && npm run lint && npm test"
+  },
+  "max-lint": {
+    "paths": [
+      "src"
+    ],
+    "testPaths": [
+      "test"
+    ],
+    "coverageSource": [
+      "src/**/*.ts"
+    ]
   },
   "dependencies": {
     "@eslint-react/eslint-plugin": "5.30.7",
