@@ -101,7 +101,7 @@ interface FileContext {
     violations: SuiteViolation[];
 }
 
-type PreserveMode = 'none' | 'literals' | 'ident';
+type PreserveMode = 'none' | 'literals' | 'raw-literals' | 'ident';
 
 interface LocalContext {
     names: ReadonlySet<string>;
@@ -384,6 +384,10 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     return undefined;
 }
 
+function isTemplateSegment(node: ts.Node): node is ts.TemplateHead | ts.TemplateMiddle | ts.TemplateTail {
+    return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node);
+}
+
 function normalizeLeafNode(
     node: ts.Node,
     local: LocalContext | undefined,
@@ -391,7 +395,10 @@ function normalizeLeafNode(
 ): string | undefined {
     const keepLit = preserve !== 'none';
     if (ts.isStringLiteralLike(node)) {
-        return keepLit ? `str:${JSON.stringify(node.text)}` : 'STR';
+        const text = preserve === 'raw-literals' && ts.isNoSubstitutionTemplateLiteral(node)
+            ? String(node.rawText)
+            : node.text;
+        return keepLit ? `str:${JSON.stringify(text)}` : 'STR';
     }
     if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
         return keepLit ? `num:${node.text}` : 'NUM';
@@ -402,8 +409,8 @@ function normalizeLeafNode(
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
         return keepLit ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
-    if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        return keepLit ? `tpl:${JSON.stringify(node.text)}` : 'TPL';
+    if (isTemplateSegment(node)) {
+        return keepLit ? `tpl:${JSON.stringify(preserve === 'raw-literals' ? String(node.rawText) : node.text)}` : 'TPL';
     }
     const signedKey = getSignedNumericKey(node);
     if (signedKey !== undefined) {
@@ -444,18 +451,24 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserve: PreserveMod
     const parts: string[] = [];
     if (ts.isBinaryExpression(node)) {
         parts.push(`op:${node.operatorToken.kind}`);
-    } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
+    } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node) || ts.isTypeOperatorNode(node)) {
         parts.push(`op:${node.operator}`);
     } else if (ts.isImportTypeNode(node) && node.isTypeOf) {
         parts.push('typeof');
-    } else if (ts.isImportAttributes(node)) {
+    } else if (ts.isImportAttributes(node) || ts.isHeritageClause(node)) {
         parts.push(`tok:${node.token}`);
+    } else if (ts.isVariableDeclarationList(node)) {
+        parts.push(`flags:${node.flags & ts.NodeFlags.BlockScoped}`);
     }
     const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
         let nextPreserve: PreserveMode = 'none';
         if (child === preservedChild || (preserve === 'ident' && ts.isPropertyAccessExpression(node))) {
             nextPreserve = 'ident';
+        } else if (preserve === 'literals' && ts.isTaggedTemplateExpression(node) && child === node.template) {
+            nextPreserve = 'raw-literals';
+        } else if (preserve === 'raw-literals') {
+            nextPreserve = isTemplateSegment(child) || ts.isTemplateSpan(child) ? 'raw-literals' : 'literals';
         } else if (
             preserve === 'literals' ||
             (ts.isImportTypeNode(node) && (child === node.argument || child === node.attributes))
