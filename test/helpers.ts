@@ -1,3 +1,7 @@
+import type * as nodeChildProcess from 'node:child_process';
+import {
+    EventEmitter,
+} from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -169,6 +173,65 @@ export function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfi
         mutateFailUnder: 100,
         ...overrides,
     };
+}
+
+/**
+ * Options controlling a synthetic `ChildProcess` created by `makeMockChild`.
+ */
+export interface MockChildOptions {
+    exitCode?: number | null;
+    error?: Error;
+    stdout?: string;
+    stderr?: string;
+}
+
+/**
+ * Create a synthetic `ChildProcess` for unit tests spying on `child_process.spawn`.
+ *
+ * @param options - Exit code, error event, or stdio payloads emitted asynchronously.
+ * @returns Mock child process compatible with `spawn` return type.
+ */
+export function makeMockChild(
+    options: MockChildOptions = {},
+): ReturnType<typeof nodeChildProcess.spawn> {
+    const child = new EventEmitter() as EventEmitter & {
+        stdout: EventEmitter & {
+            setEncoding: () => void;
+            destroy: () => void;
+        };
+        stderr: EventEmitter & {
+            setEncoding: () => void;
+            destroy: () => void;
+        };
+        kill: () => boolean;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+    };
+    child.stdout = Object.assign(new EventEmitter(), {
+        setEncoding: (): void => undefined,
+        destroy: (): void => undefined,
+    });
+    child.stderr = Object.assign(new EventEmitter(), {
+        setEncoding: (): void => undefined,
+        destroy: (): void => undefined,
+    });
+    child.kill = () => true;
+    child.exitCode = null;
+    child.signalCode = null;
+    queueMicrotask(() => {
+        if (options.stdout !== undefined) {
+            child.stdout.emit('data', options.stdout);
+        }
+        if (options.stderr !== undefined) {
+            child.stderr.emit('data', options.stderr);
+        }
+        if (options.error !== undefined) {
+            child.emit('error', options.error);
+        } else {
+            child.emit('close', options.exitCode === undefined ? 0 : options.exitCode);
+        }
+    });
+    return child as unknown as ReturnType<typeof nodeChildProcess.spawn>;
 }
 
 /**

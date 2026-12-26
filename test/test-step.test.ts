@@ -1,7 +1,4 @@
 import type * as nodeChildProcess from 'node:child_process';
-import {
-    EventEmitter,
-} from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -22,6 +19,7 @@ import {
     createTempDir,
     createTempProject,
     makeConfig,
+    makeMockChild,
     withCapturedStdio,
 } from './helpers';
 
@@ -196,30 +194,11 @@ describe('runTests validation and summary edge cases', () => {
         );
 
         const childProcess = jest.requireActual<typeof nodeChildProcess>('node:child_process');
-        const makeMockChild = (emitCode: number | null): ReturnType<typeof childProcess.spawn> => {
-            const child = new EventEmitter() as EventEmitter & {
-                stdout: EventEmitter & {
-                    setEncoding: () => void;
-                };
-                stderr: EventEmitter & {
-                    setEncoding: () => void;
-                };
-            };
-            child.stdout = Object.assign(new EventEmitter(), {
-                setEncoding: (): void => undefined,
-            });
-            child.stderr = Object.assign(new EventEmitter(), {
-                setEncoding: (): void => undefined,
-            });
-            queueMicrotask(() => {
-                child.emit('close', emitCode);
-            });
-            return child as unknown as ReturnType<typeof childProcess.spawn>;
-        };
-
         const spawnSpy = jest.spyOn(childProcess, 'spawn');
         try {
-            spawnSpy.mockImplementationOnce(() => makeMockChild(0));
+            spawnSpy.mockImplementationOnce(() => makeMockChild({
+                exitCode: 0,
+            }));
             const missingRun = await withCapturedStdio(() => runTests(makeConfig(), cwd));
             expect(missingRun.result).toBe(1);
             expect(missingRun.stderr).toBe(ZERO_STATEMENTS_ERR);
@@ -230,12 +209,16 @@ describe('runTests validation and summary edge cases', () => {
             ]);
 
             fs.writeFileSync(summaryPath, '{ invalid json', 'utf8');
-            spawnSpy.mockImplementationOnce(() => makeMockChild(0));
+            spawnSpy.mockImplementationOnce(() => makeMockChild({
+                exitCode: 0,
+            }));
             const corruptRun = await withCapturedStdio(() => runTests(makeConfig(), cwd));
             expect(corruptRun.result).toBe(1);
             expect(corruptRun.stderr).toBe(ZERO_STATEMENTS_ERR);
 
-            spawnSpy.mockImplementationOnce(() => makeMockChild(null));
+            spawnSpy.mockImplementationOnce(() => makeMockChild({
+                exitCode: null,
+            }));
             const signalRun = await withCapturedStdio(() => runTests(makeConfig(), cwd));
             expect(signalRun.result).toBe(1);
         } finally {

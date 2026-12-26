@@ -228,6 +228,20 @@ describe('CLI argument validation', () => {
             ],
             /cannot combine positional paths with "--diff"/,
         ],
+        [
+            [
+                'mutate',
+                '',
+            ],
+            /positional mutate path must be a non-empty relative path/,
+        ],
+        [
+            [
+                'mutate',
+                '   ',
+            ],
+            /positional mutate path must be a non-empty relative path/,
+        ],
     ])('returns exit code 2 for invalid argv %j', async (argv, pattern) => {
         const {
             result: code,

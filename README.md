@@ -168,8 +168,8 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 
 | Key | Type | Required / Default | Meaning |
 | --- | --- | --- | --- |
-| `paths` | `string[]` | Required (non-empty) | Project-relative source directories or files passed to ESLint. |
-| `testPaths` | `string[]` | Optional (`[]`); required for `test` and bare `max-lint` | Project-relative test files or directories passed to ESLint, suite hygiene checks, and Jest `testMatch`. |
+| `paths` | `string[]` | Required (non-empty) | Project-relative source directories or files passed to ESLint, and default targets and `--diff` scope for `max-lint mutate`. |
+| `testPaths` | `string[]` | Optional (`[]`); required for `test`, bare `max-lint`, and `mutate` (unless `--tests` is passed) | Project-relative test files or directories passed to ESLint, suite hygiene checks, and Jest `testMatch` (excluded from mutation targets). |
 | `coverageSource` | `string[]` | Optional (`[]`); required for `test` and bare `max-lint` | Glob patterns passed to Jest `collectCoverageFrom`. |
 | `coverageOmit` | `string[]` | Optional (`[]`) | Glob patterns excluded from Jest coverage (`!<glob>`). |
 | `coverageDir` | `string` | Optional (`"coverage"`) | Relative directory inside the project (no `..` traversal or root `.`) for coverage reports. |
@@ -196,7 +196,7 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 - **Suite and lockfile checks (`lint`):** after ESLint and `tsc` pass, read-only AST/JSON checks report `MXL024` (vacuous assertions such as `expect(true).toBe(true)` or pure self-comparisons), `MXL026` (duplicate fully-qualified test names within a file or across `testPaths`), `MXL027` (duplicate top-level test helpers with `>= 5` statements or `>= 10` non-blank body lines across 2+ files), `MXL028` (loops over literal arrays of `>= 2` items containing `expect(...)`, or `>= 3` sibling tests with identical constant-normalized bodies), and `MXL029` (invalid/non-object `package-lock.json`, or `version`/`packages[""].version` mismatch against `package.json`).
 - **Network isolation (`test`):** injects `bin/block-network.js` via `setupFilesAfterEnv` to block `net.Socket.prototype.connect`, `http.request`/`http.get`, `https.request`/`https.get`, and `globalThis.fetch` with `NetworkBlockedError`, while allowing Unix domain sockets and hostnames listed in `allowNetworkHosts`.
 - **Coverage floor (`test`):** sets Jest `roots` to `['<rootDir>']` so unimported files matching `coverageSource` are measured, requires 95% global coverage across statements, branches, functions, and lines (`html`, `text-summary`, `text`, `lcov`, `json-summary`), and fails when zero statements are measured.
-- **Mutation testing (`mutate`):** parses TypeScript/TSX ASTs with bundled TypeScript (skipping type-only nodes, tests, and `exclude` patterns), mutates arithmetic/equality/comparison/logical/boolean/unary operators inside an isolated temporary workspace copy without modifying the working tree, runs bundled Jest with network isolation (failing fast on baseline test failure), caches per-mutant outcomes under `node_modules/.cache/max-lint/mutate-cache.json` unless `--no-cache` is passed, and fails on any timeout, execution error, or score below `mutateFailUnder` / `--fail-under`.
+- **Mutation testing (`mutate`):** parses TypeScript/TSX ASTs with bundled TypeScript (skipping type-only nodes, `declare`/`import`/`export`/`enum` declarations, `*.d.ts`/`*.test.*`/`*.spec.*` files, `testPaths`, and `exclude` patterns), mutates arithmetic/equality/comparison/logical/boolean/unary operators inside an isolated temporary workspace copy without modifying the working tree, runs bundled Jest with network isolation (failing fast on baseline test failure), caches per-mutant killed/survived outcomes under `node_modules/.cache/max-lint/mutate-cache.json` (when `node_modules` exists) unless `--no-cache` is passed, and fails on any timeout, execution error, or score below `mutateFailUnder` / `--fail-under`.
 
 ## Commands and exit codes
 
@@ -207,7 +207,7 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 | `max-lint lint` | Run ESLint with autofix, `tsc --noEmit`, then suite and lockfile checks (`MXL024`, `MXL026`–`MXL029`). |
 | `max-lint lint --check` | Run ESLint without writing files, `tsc --noEmit`, then suite and lockfile checks (`MXL024`, `MXL026`–`MXL029`). |
 | `max-lint test` | Run Jest with outbound network blocking and coverage enforcement (`--no-cache`). |
-| `max-lint mutate [paths...] [--diff <ref>] [--tests <path>...] [--fail-under <score>] [--no-cache]` | Run AST-based mutation testing on target files (or git-changed TS files under `paths` against `<ref>`, repeatable `--tests`, score floor override, cache bypass). |
+| `max-lint mutate [paths... \| --diff <ref>] [--tests <path>...] [--fail-under <score>] [--no-cache]` | Run AST-based mutation testing on positional target paths or git-changed TypeScript files under the configured `"paths"` key against `<ref>` (repeatable `--tests`, score floor override, cache bypass). |
 | `max-lint -V`, `--version` | Print the installed version (`max-lint <version>`). |
 | `max-lint -h`, `--help` | Print CLI usage. |
 
