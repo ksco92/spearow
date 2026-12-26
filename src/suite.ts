@@ -190,10 +190,7 @@ function getCallName(expr: ts.Expression): string | undefined {
 
 function getStringLiteralText(node: ts.Expression): string | undefined {
     const expr = unwrapExpression(node);
-    if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-        return expr.text;
-    }
-    return undefined;
+    return ts.isStringLiteralLike(expr) ? expr.text : undefined;
 }
 
 function getBlockCallback(call: ts.CallExpression): ts.ArrowFunction | ts.FunctionExpression | undefined {
@@ -232,7 +229,7 @@ function pureExprKey(expr: ts.Expression): string | undefined {
     if (ts.isBigIntLiteral(node)) {
         return `bigint:${node.text}`;
     }
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    if (ts.isStringLiteralLike(node)) {
         return `str:${JSON.stringify(node.text)}`;
     }
     if (ts.isPrefixUnaryExpression(node) && (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken)) {
@@ -328,6 +325,16 @@ function buildLocalContext(helper: TopLevelHelper): LocalContext {
     };
 }
 
+function isSignedNumericLiteral(node: ts.Node): node is ts.PrefixUnaryExpression & {
+    operand: ts.NumericLiteral | ts.BigIntLiteral;
+} {
+    return (
+        ts.isPrefixUnaryExpression(node) &&
+        (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken) &&
+        (ts.isNumericLiteral(node.operand) || ts.isBigIntLiteral(node.operand))
+    );
+}
+
 function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     if (
         ts.isPropertyAccessExpression(node) ||
@@ -339,7 +346,7 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
         ts.isPropertyDeclaration(node) ||
         ts.isPropertySignature(node) ||
         ts.isMethodSignature(node) ||
-        (ts.isParameter(node) && ts.isParameterPropertyDeclaration(node, node.parent)) ||
+        ts.isParameterPropertyDeclaration(node, node.parent) ||
         ts.isEnumMember(node) ||
         ts.isJsxAttribute(node)
     ) {
@@ -347,10 +354,10 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     }
     if (
         ts.isComputedPropertyName(node) &&
-        (ts.isStringLiteral(node.expression) ||
-            ts.isNoSubstitutionTemplateLiteral(node.expression) ||
+        (ts.isStringLiteralLike(node.expression) ||
             ts.isNumericLiteral(node.expression) ||
-            ts.isBigIntLiteral(node.expression))
+            ts.isBigIntLiteral(node.expression) ||
+            isSignedNumericLiteral(node.expression))
     ) {
         return node.expression;
     }
@@ -363,7 +370,7 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
 }
 
 function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    if (ts.isStringLiteralLike(node)) {
         return preserveIdent ? `str:${JSON.stringify(node.text)}` : 'STR';
     }
     if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
@@ -378,15 +385,14 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         return 'TPL';
     }
-    if (
-        ts.isPrefixUnaryExpression(node) &&
-        (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken) &&
-        (ts.isNumericLiteral(node.operand) || ts.isBigIntLiteral(node.operand))
-    ) {
-        return 'NUM';
+    if (isSignedNumericLiteral(node)) {
+        return preserveIdent ? `num:${node.operator}:${node.operand.text}` : 'NUM';
     }
     if (ts.isPrivateIdentifier(node)) {
         return `priv:${node.text}`;
+    }
+    if (ts.isJsxNamespacedName(node)) {
+        return `jsxns:${node.namespace.text}:${node.name.text}`;
     }
     if (ts.isIdentifier(node)) {
         if (preserveIdent || local === undefined || !local.names.has(node.text)) {

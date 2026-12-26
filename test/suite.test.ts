@@ -285,16 +285,52 @@ describe('MXL027 duplicate test helpers', () => {
             'function fn(bar: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <div bar={bar}>{w + c}</div>;\n    return el;\n}',
         ],
         [
+            'JSX namespaced attribute',
+            '.tsx',
+            'function fn(href: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xlink:href={href}>{w + c}</svg>;\n    return el;\n}',
+            'function fn(title: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xlink:title={title}>{w + c}</svg>;\n    return el;\n}',
+        ],
+        [
             'static computed string key',
             '.ts',
             "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['foo']: x };\n    return c;\n}",
             "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['bar']: x };\n    return c;\n}",
         ],
         [
+            'static computed template key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [`foo`]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [`bar`]: x };\n    return c;\n}',
+        ],
+        [
             'static computed numeric key',
             '.ts',
             'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [0]: x };\n    return c;\n}',
             'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [1]: x };\n    return c;\n}',
+        ],
+        [
+            'static computed bigint key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [0n]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [1n]: x };\n    return c;\n}',
+        ],
+        [
+            'static computed negative numeric key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-2]: x };\n    return c;\n}',
+        ],
+        [
+            'static computed opposite-sign numeric key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [+1]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1]: x };\n    return c;\n}',
+        ],
+        [
+            'static computed negative bigint key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1n]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-2n]: x };\n    return c;\n}',
         ],
         [
             'shadowed PropertyAccessExpression',
