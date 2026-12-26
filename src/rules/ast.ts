@@ -32,7 +32,7 @@ export interface AstNode {
  * Minimal comment token shape returned by ESLint's `SourceCode`.
  */
 export interface CommentLike {
-    type: 'Line' | 'Block';
+    type: 'Line' | 'Block' | 'Shebang';
     value: string;
     loc: AST.SourceLocation;
 }
@@ -216,6 +216,9 @@ export function isJsDocComment(comment: CommentLike): boolean {
  * @returns Ordered 1-based prose line numbers.
  */
 export function getCommentProseLines(comment: CommentLike): number[] {
+    if (comment.type === 'Shebang') {
+        return [];
+    }
     const startLine = comment.loc.start.line;
     if (comment.type === 'Line') {
         return comment.value.trim().length > 0 ? [

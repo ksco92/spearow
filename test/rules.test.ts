@@ -158,9 +158,20 @@ describe('max-lint/max-comment-ratio', () => {
             'export const three = 3;',
         ].join('\n');
 
+        const shebangBoundaryFile = [
+            '#!/usr/bin/env node',
+            ...Array.from({
+                length: 8,
+            }, (_, i) => `// note ${i}`),
+            ...Array.from({
+                length: 11,
+            }, (_, i) => `export const c${i} = ${i};`),
+        ].join('\n');
+
         expect(lintRule('max-lint/max-comment-ratio', shortFile)).toHaveLength(0);
         expect(lintRule('max-lint/max-comment-ratio', boundaryFile)).toHaveLength(0);
         expect(lintRule('max-lint/max-comment-ratio', jsDocTagsFile)).toHaveLength(0);
+        expect(lintRule('max-lint/max-comment-ratio', shebangBoundaryFile)).toHaveLength(0);
     });
 
     it('counts non-JSDoc block comments and JSX empty comment lines toward the ratio', () => {
@@ -529,7 +540,18 @@ describe('max-lint/max-jsdoc-prose', () => {
             'export const out = wrap();',
         ].join('\n');
 
+        const helperEqualLength = [
+            '/**',
+            ' * Single summary line.',
+            ' */',
+            'function inc(x: number): number {',
+            '    return x + 1;',
+            '}',
+            'export const out = inc(1);',
+        ].join('\n');
+
         expect(lintRule('max-lint/max-jsdoc-prose', helperTooVerbose)[0].messageId).toBe('longerThanBody');
+        expect(lintRule('max-lint/max-jsdoc-prose', helperEqualLength)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', arrowTooVerbose)[0].messageId).toBe('longerThanBody');
         const methodMessages = lintRule('max-lint/max-jsdoc-prose', privateMethodTooVerbose);
         expect(methodMessages).toHaveLength(1);
@@ -654,18 +676,23 @@ describe('max-lint/no-single-use-helper', () => {
             'function inlineTypeOnly(x: number): number {',
             '    return x;',
             '}',
+            'function fromOther(x: number): number {',
+            '    return x;',
+            '}',
             'export const result = once(1);',
             'export type { typeOnly };',
             'export { type inlineTypeOnly, result as value };',
+            "export { fromOther } from './other';",
         ].join('\n');
 
         const messages = lintRule('max-lint/no-single-use-helper', code);
 
-        expect(messages).toHaveLength(4);
+        expect(messages).toHaveLength(5);
         expect(messages.map((msg) => msg.message).join('\n')).toContain('once');
         expect(messages.map((msg) => msg.message).join('\n')).toContain('unused');
         expect(messages.map((msg) => msg.message).join('\n')).toContain('typeOnly');
         expect(messages.map((msg) => msg.message).join('\n')).toContain('inlineTypeOnly');
+        expect(messages.map((msg) => msg.message).join('\n')).toContain('fromOther');
     });
 
     it('exempts reused, exported, re-exported, default/TSExportAssignment, multi-statement, empty, and recursive helpers', () => {

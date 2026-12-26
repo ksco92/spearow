@@ -287,10 +287,6 @@ const JSDOC_RULES: Linter.RulesRecord = {
     'jsdoc/check-tag-names': 'error',
 };
 
-const BASE_LINTER_OPTIONS: Linter.LinterOptions = {
-    reportUnusedDisableDirectives: 'error',
-};
-
 const BASE_LANGUAGE_OPTIONS = {
     ecmaVersion: 'latest' as const,
     sourceType: 'module' as const,
@@ -309,43 +305,35 @@ const REACT_IMPORT_ORDER_OPTIONS = {
     ],
 };
 
-const BASE_CONFIG_BY_PRESET: Record<MaxLintConfig['preset'], Linter.Config> = {
-    node: {
-        linterOptions: BASE_LINTER_OPTIONS,
-        languageOptions: {
-            ...BASE_LANGUAGE_OPTIONS,
-            globals: globals.node,
-        },
-        rules: BASE_STYLE_RULES,
-    },
-    react: {
-        linterOptions: BASE_LINTER_OPTIONS,
-        languageOptions: {
-            ...BASE_LANGUAGE_OPTIONS,
-            globals: {
-                ...globals.node,
-                ...globals.browser,
-            },
-        },
-        rules: BASE_STYLE_RULES,
-    },
-};
-
-const TEST_LANGUAGE_OPTIONS_BY_PRESET: Record<MaxLintConfig['preset'], Linter.LanguageOptions> = {
-    node: {
-        globals: {
-            ...globals.node,
-            ...globals.jest,
-        },
-    },
-    react: {
-        globals: {
+function buildPresetConfigs(preset: MaxLintConfig['preset']): {
+    base: Linter.Config;
+    testLanguageOptions: Linter.LanguageOptions;
+} {
+    const baseGlobals: Linter.Globals = preset === 'react'
+        ? {
             ...globals.node,
             ...globals.browser,
-            ...globals.jest,
+        }
+        : globals.node;
+    return {
+        base: {
+            linterOptions: {
+                reportUnusedDisableDirectives: 'error',
+            },
+            languageOptions: {
+                ...BASE_LANGUAGE_OPTIONS,
+                globals: baseGlobals,
+            },
+            rules: BASE_STYLE_RULES,
         },
-    },
-};
+        testLanguageOptions: {
+            globals: {
+                ...baseGlobals,
+                ...globals.jest,
+            },
+        },
+    };
+}
 
 function buildTypeScriptConfig(
     tsconfigPath: string,
@@ -409,8 +397,8 @@ export async function buildEslintConfig(
     cwd: string,
 ): Promise<Linter.Config[]> {
     const isReact = config.preset === 'react';
-    const tsconfigPath = path.resolve(cwd, config.tsconfig);
     const jsdocPlugin = await importEsmPlugin<ESLint.Plugin>('eslint-plugin-jsdoc');
+    const presetConfigs = buildPresetConfigs(config.preset);
 
     const configs: Linter.Config[] = [
         {
@@ -419,8 +407,8 @@ export async function buildEslintConfig(
                 ...config.exclude,
             ],
         },
-        BASE_CONFIG_BY_PRESET[config.preset],
-        buildTypeScriptConfig(tsconfigPath, cwd, isReact, jsdocPlugin),
+        presetConfigs.base,
+        buildTypeScriptConfig(path.resolve(cwd, config.tsconfig), cwd, isReact, jsdocPlugin),
     ];
 
     if (isReact) {
@@ -443,7 +431,7 @@ export async function buildEslintConfig(
         plugins: {
             jest: jestPlugin as unknown as ESLint.Plugin,
         },
-        languageOptions: TEST_LANGUAGE_OPTIONS_BY_PRESET[config.preset],
+        languageOptions: presetConfigs.testLanguageOptions,
         rules: {
             ...TEST_BASE_RULES,
             'jest/expect-expect': [
