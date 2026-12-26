@@ -101,6 +101,8 @@ interface FileContext {
     violations: SuiteViolation[];
 }
 
+type PreserveMode = 'none' | 'literals' | 'ident';
+
 interface LocalContext {
     names: ReadonlySet<string>;
     map: Map<string, string>;
@@ -349,7 +351,8 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
         ts.isMethodSignature(node) ||
         ts.isParameterPropertyDeclaration(node, node.parent) ||
         ts.isEnumMember(node) ||
-        ts.isJsxAttribute(node)
+        ts.isJsxAttribute(node) ||
+        ts.isImportAttribute(node)
     ) {
         return node.name;
     }
@@ -381,8 +384,12 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     return undefined;
 }
 
-function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false, preserveLiterals = false): string {
-    const keepLit = preserveIdent || preserveLiterals;
+function normalizeLeafNode(
+    node: ts.Node,
+    local: LocalContext | undefined,
+    preserve: PreserveMode,
+): string | undefined {
+    const keepLit = preserve !== 'none';
     if (ts.isStringLiteralLike(node)) {
         return keepLit ? `str:${JSON.stringify(node.text)}` : 'STR';
     }
@@ -396,7 +403,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
         return keepLit ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        return 'TPL';
+        return keepLit ? `tpl:${node.kind}:${JSON.stringify(node.text)}` : 'TPL';
     }
     const signedKey = getSignedNumericKey(node);
     if (signedKey !== undefined) {
@@ -408,14 +415,8 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     if (ts.isJsxNamespacedName(node)) {
         return `jsxns:${node.namespace.text}:${node.name.text}`;
     }
-    if (ts.isQualifiedName(node)) {
-        return `qname:${normalizeAst(node.left, local, true)}.${node.right.text}`;
-    }
-    if (ts.isComputedPropertyName(node)) {
-        return `${node.kind}(${normalizeAst(unwrapExpression(node.expression), local, false, true)})`;
-    }
     if (ts.isIdentifier(node)) {
-        if (preserveIdent || local === undefined || !local.names.has(node.text)) {
+        if (preserve === 'ident' || local === undefined || !local.names.has(node.text)) {
             return `id:${node.text}`;
         }
         let alias = local.map.get(node.text);
@@ -425,18 +426,41 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
         }
         return alias;
     }
+    return undefined;
+}
+
+function normalizeAst(node: ts.Node, local?: LocalContext, preserve: PreserveMode = 'none'): string {
+    const leaf = normalizeLeafNode(node, local, preserve);
+    if (leaf !== undefined) {
+        return leaf;
+    }
+    if (ts.isQualifiedName(node)) {
+        return `qname:${normalizeAst(node.left, local, 'ident')}.${node.right.text}`;
+    }
+    if (ts.isComputedPropertyName(node)) {
+        return `${node.kind}(${normalizeAst(unwrapExpression(node.expression), local, 'literals')})`;
+    }
 
     const parts: string[] = [];
     if (ts.isBinaryExpression(node)) {
         parts.push(`op:${node.operatorToken.kind}`);
     } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
         parts.push(`op:${node.operator}`);
+    } else if (ts.isImportTypeNode(node) && node.isTypeOf) {
+        parts.push('typeof');
     }
     const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
-        const nextIdent = child === preservedChild || (preserveIdent && ts.isPropertyAccessExpression(node));
-        const nextLit = preserveLiterals || (ts.isImportTypeNode(node) && child === node.argument);
-        parts.push(normalizeAst(child, local, nextIdent, nextLit));
+        let nextPreserve: PreserveMode = 'none';
+        if (child === preservedChild || (preserve === 'ident' && ts.isPropertyAccessExpression(node))) {
+            nextPreserve = 'ident';
+        } else if (
+            preserve === 'literals' ||
+            (ts.isImportTypeNode(node) && (child === node.argument || child === node.attributes))
+        ) {
+            nextPreserve = 'literals';
+        }
+        parts.push(normalizeAst(child, local, nextPreserve));
     });
     return `${node.kind}(${parts.join(',')})`;
 }
