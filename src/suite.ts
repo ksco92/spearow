@@ -218,7 +218,7 @@ function getSignedNumericKey(node: ts.Node): string | undefined {
     }
     const inner = unwrapExpression(node.operand);
     if (ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner)) {
-        return `${ts.isBigIntLiteral(inner) ? 'bigint' : 'num'}:${node.operator}:${inner.text}`;
+        return `num:${node.operator}:${inner.text}`;
     }
     return undefined;
 }
@@ -357,6 +357,13 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
         return node.typeName;
     }
     if (
+        ts.isExpressionWithTypeArguments(node) &&
+        ts.isHeritageClause(node.parent) &&
+        (node.parent.token === ts.SyntaxKind.ImplementsKeyword || ts.isInterfaceDeclaration(node.parent.parent))
+    ) {
+        return node.expression;
+    }
+    if (
         (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
         ts.isIdentifier(node.tagName) &&
         /^[a-z]/.test(node.tagName.text)
@@ -371,6 +378,10 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     return undefined;
 }
 
+function isBooleanKeyword(node: ts.Node): boolean {
+    return node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
+}
+
 function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
     if (ts.isStringLiteralLike(node)) {
         return preserveIdent ? `str:${JSON.stringify(node.text)}` : 'STR';
@@ -381,8 +392,8 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     if (ts.isRegularExpressionLiteral(node)) {
         return 'REG';
     }
-    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
-        return 'BOOL';
+    if (isBooleanKeyword(node)) {
+        return preserveIdent ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         return 'TPL';
@@ -402,7 +413,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     }
     if (ts.isComputedPropertyName(node)) {
         const inner = unwrapExpression(node.expression);
-        const isStaticKey = ts.isStringLiteralLike(inner) || ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || getSignedNumericKey(inner) !== undefined;
+        const isStaticKey = ts.isStringLiteralLike(inner) || ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || isBooleanKeyword(inner) || getSignedNumericKey(inner) !== undefined;
         return `${node.kind}(${normalizeAst(inner, local, isStaticKey)})`;
     }
     if (ts.isIdentifier(node)) {
@@ -425,7 +436,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     }
     const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
-        parts.push(normalizeAst(child, local, child === preservedChild));
+        parts.push(normalizeAst(child, local, child === preservedChild || (preserveIdent && ts.isPropertyAccessExpression(node))));
     });
     return `${node.kind}(${parts.join(',')})`;
 }

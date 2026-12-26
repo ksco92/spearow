@@ -357,6 +357,30 @@ describe('MXL027 duplicate test helpers', () => {
             "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['bar' as const]: x };\n    return c;\n}",
         ],
         [
+            'static computed boolean key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [true]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [false]: x };\n    return c;\n}',
+        ],
+        [
+            'interface extends heritage type',
+            '.ts',
+            'function fn(foo: number) {\n    interface Sub extends foo {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    interface Sub extends bar {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'class implements heritage type',
+            '.ts',
+            'function fn(foo: number) {\n    class Impl implements foo {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    class Impl implements bar {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'interface extends dotted heritage base',
+            '.ts',
+            'function fn(a: number, foo: number) {\n    interface Sub extends a.foo {}\n    const x = 1;\n    const y = 2;\n    const z = x + y;\n    return z + a + foo;\n}',
+            'function fn(b: number, foo: number) {\n    interface Sub extends b.foo {}\n    const x = 1;\n    const y = 2;\n    const z = x + y;\n    return z + b + foo;\n}',
+        ],
+        [
             'static computed numeric vs bigint key',
             '.ts',
             'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1]: x };\n    return c;\n}',
@@ -437,6 +461,12 @@ describe('MXL027 duplicate test helpers', () => {
             '.tsx',
             'function fn(Sub: () => unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <Sub />;\n    return [el, c];\n}',
             'function fn(Sup: () => unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <Sup />;\n    return [el, c];\n}',
+        ],
+        [
+            'class extends runtime base parameter',
+            '.ts',
+            'function fn(foo: new () => object) {\n    class Sub extends foo {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return [Sub, c];\n}',
+            'function fn(bar: new () => object) {\n    class Sub extends bar {}\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return [Sub, c];\n}',
         ],
     ])('still flags renamed %s across files', (_label, ext, fileA, fileB) => {
         const cwd = createFixture({
@@ -741,6 +771,9 @@ describe('MXL028 parametrize candidates', () => {
                 "    it('k1', () => { expect({ [(-1)]: 1 }).toEqual({}); });",
                 "    it('k2', () => { expect({ [(-2)]: 2 }).toEqual({}); });",
                 "    it('k3', () => { expect({ [(-3)]: 3 }).toEqual({}); });",
+                "    it('b1', () => { expect({ [true]: 1 }).toEqual({}); });",
+                "    it('b2', () => { expect({ [false]: 2 }).toEqual({}); });",
+                "    it('b3', () => { expect({ [true]: 3 }).toEqual({}); });",
                 "    it('c', () => { expect(g(3)).toBe(3); });",
                 "    it('d', () => { expect(h(4)).toBe(4); });",
                 "    it('empty1', () => {});",
