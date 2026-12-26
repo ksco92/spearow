@@ -369,6 +369,12 @@ describe('MXL027 duplicate test helpers', () => {
             'function fn(x: unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const v = x as keyof string[];\n    return [v, c];\n}',
         ],
         [
+            'variable declaration list var vs const',
+            '.ts',
+            'function fn() {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const d = c + 3;\n    return d;\n}',
+            'function fn() {\n    var a = 1;\n    const b = 2;\n    const c = a + b;\n    const d = c + 3;\n    return d;\n}',
+        ],
+        [
             'variable declaration list var vs let',
             '.ts',
             'function fn(fns: Array<() => number>) {\n    for (var i = 0; i < 3; i++) { fns.push(() => i); }\n    const a = 1;\n    const b = 2;\n    return a + b;\n}',
@@ -575,6 +581,24 @@ describe('MXL027 duplicate test helpers', () => {
             '.ts',
             'function fn(foo: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [foo]: x };\n    return out[foo] + c;\n}',
             'function fn(bar: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [bar]: x };\n    return out[bar] + c;\n}',
+        ],
+        [
+            'untagged template inside raw tagged template expression',
+            '.ts',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`a${`b\\n`}`]: c + d };\n    return out;\n}',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`a${`b\\u000a`}`]: c + d };\n    return out;\n}',
+        ],
+        [
+            'multiline raw tagged template CRLF vs LF',
+            '.ts',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`line1\r\nline2`]: c + d };\n    return out;\n}',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`line1\nline2`]: c + d };\n    return out;\n}',
+        ],
+        [
+            'multiline raw tagged template CR vs LF',
+            '.ts',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`line1\rline2`]: c + d };\n    return out;\n}',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String.raw`line1\nline2`]: c + d };\n    return out;\n}',
         ],
         [
             'dynamic compound computed property key',

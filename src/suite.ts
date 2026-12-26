@@ -384,8 +384,8 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     return undefined;
 }
 
-function isTemplateSegment(node: ts.Node): node is ts.TemplateHead | ts.TemplateMiddle | ts.TemplateTail {
-    return ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node);
+function getTemplateText(node: ts.TemplateLiteralLikeNode, preserve: PreserveMode): string {
+    return preserve === 'raw-literals' ? String(node.rawText).replace(/\r\n?/g, '\n') : node.text;
 }
 
 function normalizeLeafNode(
@@ -395,9 +395,7 @@ function normalizeLeafNode(
 ): string | undefined {
     const keepLit = preserve !== 'none';
     if (ts.isStringLiteralLike(node)) {
-        const text = preserve === 'raw-literals' && ts.isNoSubstitutionTemplateLiteral(node)
-            ? String(node.rawText)
-            : node.text;
+        const text = ts.isNoSubstitutionTemplateLiteral(node) ? getTemplateText(node, preserve) : node.text;
         return keepLit ? `str:${JSON.stringify(text)}` : 'STR';
     }
     if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
@@ -409,8 +407,8 @@ function normalizeLeafNode(
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
         return keepLit ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
-    if (isTemplateSegment(node)) {
-        return keepLit ? `tpl:${JSON.stringify(preserve === 'raw-literals' ? String(node.rawText) : node.text)}` : 'TPL';
+    if (ts.isTemplateLiteralToken(node)) {
+        return keepLit ? `tpl:${JSON.stringify(getTemplateText(node, preserve))}` : 'TPL';
     }
     const signedKey = getSignedNumericKey(node);
     if (signedKey !== undefined) {
@@ -468,7 +466,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserve: PreserveMod
         } else if (preserve === 'literals' && ts.isTaggedTemplateExpression(node) && child === node.template) {
             nextPreserve = 'raw-literals';
         } else if (preserve === 'raw-literals') {
-            nextPreserve = isTemplateSegment(child) || ts.isTemplateSpan(child) ? 'raw-literals' : 'literals';
+            nextPreserve = ts.isTemplateSpan(node) && child === node.expression ? 'literals' : 'raw-literals';
         } else if (
             preserve === 'literals' ||
             (ts.isImportTypeNode(node) && (child === node.argument || child === node.attributes))
