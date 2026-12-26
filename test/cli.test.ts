@@ -128,6 +128,106 @@ describe('CLI argument validation', () => {
             ],
             /invalid arguments/,
         ],
+        [
+            [
+                'mutate',
+                '--check',
+            ],
+            /option "--check" is not valid with "mutate"/,
+        ],
+        [
+            [
+                'mutate',
+                '--unknown-flag',
+            ],
+            /unknown option "--unknown-flag" for "mutate"/,
+        ],
+        [
+            [
+                'mutate',
+                '--diff',
+            ],
+            /option "--diff" requires a git ref value/,
+        ],
+        [
+            [
+                'mutate',
+                '--diff',
+                '-bad',
+            ],
+            /not starting with "-"/,
+        ],
+        [
+            [
+                'mutate',
+                '--diff',
+                '   ',
+            ],
+            /non-empty git ref/,
+        ],
+        [
+            [
+                'mutate',
+                '--tests',
+            ],
+            /option "--tests" requires a non-empty path value/,
+        ],
+        [
+            [
+                'mutate',
+                '--tests',
+                '--no-cache',
+            ],
+            /option "--tests" requires a non-empty path value/,
+        ],
+        [
+            [
+                'mutate',
+                '--fail-under',
+            ],
+            /option "--fail-under" requires a numeric score/,
+        ],
+        [
+            [
+                'mutate',
+                '--fail-under',
+                'abc',
+            ],
+            /"--fail-under" must be a finite number between 0 and 100/,
+        ],
+        [
+            [
+                'mutate',
+                '--fail-under',
+                '   ',
+            ],
+            /"--fail-under" must be a finite number between 0 and 100/,
+        ],
+        [
+            [
+                'mutate',
+                '--fail-under',
+                '101',
+            ],
+            /"--fail-under" must be a finite number between 0 and 100/,
+        ],
+        [
+            [
+                'mutate',
+                '--fail-under',
+                '-1',
+            ],
+            /"--fail-under" must be a finite number between 0 and 100/,
+        ],
+        [
+            [
+                'mutate',
+                'src',
+                '--diff',
+                'HEAD',
+            ],
+            /cannot combine positional paths with "--diff"/,
+        ],
     ])('returns exit code 2 for invalid argv %j', async (argv, pattern) => {
         const {
             result: code,
@@ -155,7 +255,7 @@ describe('CLI command routing and validation order', () => {
     it('runs lint (autofix) then test on bare invocation', async () => {
         const cwd = createProject(fullConfig);
         const order: string[] = [];
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async (_config, _dir, check) => {
                 order.push(`lint:${String(check)}`);
                 return 0;
@@ -177,7 +277,7 @@ describe('CLI command routing and validation order', () => {
 
     it('runs lint in check mode then test on --check', async () => {
         const cwd = createProject(fullConfig);
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
@@ -193,7 +293,7 @@ describe('CLI command routing and validation order', () => {
 
     it('stops after lint fails without running tests', async () => {
         const cwd = createProject(fullConfig);
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 1),
             runTests: jest.fn(async () => 0),
         };
@@ -211,7 +311,7 @@ describe('CLI command routing and validation order', () => {
                 'src',
             ],
         });
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
@@ -232,7 +332,7 @@ describe('CLI command routing and validation order', () => {
 
     it('runs only tests for test subcommand and propagates exit code', async () => {
         const cwd = createProject(fullConfig);
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 1),
         };
@@ -246,13 +346,64 @@ describe('CLI command routing and validation order', () => {
         expect(runners.runTests).toHaveBeenCalledTimes(1);
     });
 
+    it('routes mutate subcommand with positional paths, repeatable --tests, --fail-under, --diff, and --no-cache', async () => {
+        const cwd = createProject(fullConfig);
+        const runMutate = jest.fn(async () => 0);
+        const runners: Partial<CliRunners> = {
+            runLint: jest.fn(async () => 0),
+            runTests: jest.fn(async () => 0),
+            runMutate,
+        };
+
+        const codeA = await main([
+            'mutate',
+            'src/index.ts',
+            '--tests',
+            'test/a.test.ts',
+            '--tests',
+            'test/b.test.ts',
+            '--fail-under',
+            '85.5',
+            '--no-cache',
+        ], cwd, runners);
+        expect(codeA).toBe(0);
+        expect(runMutate).toHaveBeenLastCalledWith(expect.anything(), cwd, {
+            paths: [
+                'src/index.ts',
+            ],
+            diff: undefined,
+            tests: [
+                'test/a.test.ts',
+                'test/b.test.ts',
+            ],
+            failUnder: 85.5,
+            noCache: true,
+        });
+
+        const codeB = await main([
+            'mutate',
+            '--diff',
+            'origin/main',
+        ], cwd, runners);
+        expect(codeB).toBe(0);
+        expect(runMutate).toHaveBeenLastCalledWith(expect.anything(), cwd, {
+            paths: [],
+            diff: 'origin/main',
+            tests: [],
+            failUnder: undefined,
+            noCache: false,
+        });
+        expect(runners.runLint).not.toHaveBeenCalled();
+        expect(runners.runTests).not.toHaveBeenCalled();
+    });
+
     it('validates test config before invoking lint on bare command', async () => {
         const cwd = createProject({
             paths: [
                 'src',
             ],
         });
-        const runners: CliRunners = {
+        const runners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
@@ -279,7 +430,7 @@ describe('CLI command routing and validation order', () => {
                 [flag]: false,
             },
         });
-        const directRunners: CliRunners = {
+        const directRunners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };
@@ -304,7 +455,7 @@ describe('CLI command routing and validation order', () => {
             }),
             'utf8',
         );
-        const extendedRunners: CliRunners = {
+        const extendedRunners: Partial<CliRunners> = {
             runLint: jest.fn(async () => 0),
             runTests: jest.fn(async () => 0),
         };

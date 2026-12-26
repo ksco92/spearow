@@ -166,6 +166,7 @@ export function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfi
         assertFunctions: [],
         allowNetworkHosts: [],
         perFileIgnores: {},
+        mutateFailUnder: 100,
         ...overrides,
     };
 }
