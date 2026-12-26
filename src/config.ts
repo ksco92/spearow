@@ -38,6 +38,7 @@ export interface MaxLintConfig {
     assertFunctions: string[];
     allowNetworkHosts: string[];
     perFileIgnores: Record<string, string[]>;
+    mutateFailUnder: number;
 }
 
 const LOCKED_TSCONFIG_FLAGS = new Set<string>([
@@ -59,6 +60,7 @@ const KNOWN_KEYS = new Set<string>([
     'assertFunctions',
     'allowNetworkHosts',
     'perFileIgnores',
+    'mutateFailUnder',
 ]);
 
 /**
@@ -108,7 +110,14 @@ export function isEscapingRelative(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
-function resolveProjectRoot(cwd: string): string {
+/**
+ * Resolve a project directory to its canonical real path.
+ *
+ * @internal
+ * @param cwd - Project directory path.
+ * @returns Real canonical path of `cwd`.
+ */
+export function resolveProjectRoot(cwd: string): string {
     try {
         return fs.realpathSync(cwd);
     } catch {
@@ -155,7 +164,17 @@ function checkAncestorSymlinks(
     }
 }
 
-function resolveContainedPath(
+/**
+ * Resolve a project-relative path and verify it stays inside `rootReal` without escaping via symlinks.
+ *
+ * @internal
+ * @param rootReal - Canonical project root directory.
+ * @param rawPath - Relative path from config or CLI.
+ * @param key - Config key or option label for error messages.
+ * @param allowRoot - Whether resolving to the project root itself is permitted.
+ * @returns Resolved absolute path inside `rootReal`.
+ */
+export function resolveContainedPath(
     rootReal: string,
     rawPath: string,
     key: string,
@@ -242,6 +261,23 @@ function parsePreset(raw: unknown): Preset {
     }
 
     throw new ConfigError(`"preset" must be "node" or "react" (got ${JSON.stringify(raw)}).`);
+}
+
+/**
+ * Validate a mutation score threshold between 0 and 100 inclusive.
+ *
+ * @param value - Raw value to validate.
+ * @param fieldName - Config key or CLI option label used in error messages.
+ * @returns Validated finite score threshold in `[0, 100]`.
+ */
+export function validateFailUnder(value: unknown, fieldName: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
+        const formatted = typeof value === 'number' ? String(value) : JSON.stringify(value);
+        throw new ConfigError(
+            `${fieldName} must be a finite number between 0 and 100 (got ${formatted}).`,
+        );
+    }
+    return value;
 }
 
 function parsePerFileIgnores(raw: unknown): Record<string, string[]> {
@@ -361,6 +397,9 @@ export function loadConfig(cwd: string): MaxLintConfig {
     const tsconfig = parseOptionalString(rawSection.tsconfig, 'tsconfig', 'tsconfig.json');
     const preset = parsePreset(rawSection.preset);
     const perFileIgnores = parsePerFileIgnores(rawSection.perFileIgnores);
+    const mutateFailUnder = rawSection.mutateFailUnder === undefined
+        ? 100
+        : validateFailUnder(rawSection.mutateFailUnder, '"mutateFailUnder"');
 
     assertContainedPathsExist(rootReal, cwd, paths, 'paths');
     assertContainedPathsExist(rootReal, cwd, testPaths, 'testPaths');
@@ -385,6 +424,7 @@ export function loadConfig(cwd: string): MaxLintConfig {
         assertFunctions,
         allowNetworkHosts,
         perFileIgnores,
+        mutateFailUnder,
     };
 }
 

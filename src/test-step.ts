@@ -61,7 +61,12 @@ interface CoverageSummary {
 const TS_JEST_HYBRID_MODULE_CODE = 151002;
 const ZERO_STATEMENTS_MESSAGE =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
-const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
+/**
+ * Path to the bundled Jest runner entrypoint script.
+ *
+ * @internal
+ */
+export const RUN_JEST_SCRIPT: string = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
 const BLOCK_NETWORK_SCRIPT = path.resolve(__dirname, '..', 'bin', 'block-network.js');
 
 function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
