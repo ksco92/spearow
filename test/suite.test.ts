@@ -229,55 +229,108 @@ describe('MXL027 duplicate test helpers', () => {
         expect(violations[0]?.file).toBe('test/b.test.ts');
     });
 
-    it('ignores distinct accessors, class fields, type member signatures, and private identifiers', () => {
-        const accessorHelper = (name: string, prop: string): string => [
-            `function ${name}(${prop}: number) {`,
-            '    const obj = {',
-            `        get ${prop}() { return ${prop}; },`,
-            `        set ${prop}(v: number) { void v; },`,
-            '    };',
-            '    const a = 1;',
-            '    return obj;',
-            '}',
-        ].join('\n');
-        const classFieldHelper = (name: string, prop: string): string => [
-            `function ${name}(${prop}: number) {`,
-            '    class Box {',
-            `        public ${prop} = 1;`,
-            `        #${prop} = 2;`,
-            `        public read() { return this.#${prop} + ${prop}; }`,
-            '    }',
-            '    const a = 1;',
-            '    const b = 2;',
-            '    return new Box().read() + a + b;',
-            '}',
-        ].join('\n');
-        const typeSigHelper = (name: string, prop: string): string => [
-            `function ${name}(${prop}: number) {`,
-            '    interface Shape {',
-            `        ${prop}: number;`,
-            `        ${prop}Fn(): number;`,
-            '    }',
-            '    const a = 1;',
-            '    const b = 2;',
-            '    const c = a + b;',
-            `    return c + ${prop} + (null as unknown as Shape).${prop};`,
-            '}',
-        ].join('\n');
+    it.each([
+        [
+            'getter name',
+            '.ts',
+            'function fn(foo: number) {\n    const obj = {\n        get foo() { return foo; },\n    };\n    const a = 1;\n    const b = 2;\n    return obj;\n}',
+            'function fn(bar: number) {\n    const obj = {\n        get bar() { return bar; },\n    };\n    const a = 1;\n    const b = 2;\n    return obj;\n}',
+        ],
+        [
+            'setter name',
+            '.ts',
+            'function fn(foo: number) {\n    const obj = {\n        set foo(v: number) { void v; },\n    };\n    const a = 1;\n    const b = 2;\n    return obj;\n}',
+            'function fn(bar: number) {\n    const obj = {\n        set bar(v: number) { void v; },\n    };\n    const a = 1;\n    const b = 2;\n    return obj;\n}',
+        ],
+        [
+            'class property declaration',
+            '.ts',
+            'function fn(foo: number) {\n    class Box {\n        public foo = 1;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    class Box {\n        public bar = 1;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'private identifier',
+            '.ts',
+            'function fn() {\n    class Box {\n        #foo = 1;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return Box;\n}',
+            'function fn() {\n    class Box {\n        #bar = 1;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return Box;\n}',
+        ],
+        [
+            'interface property signature',
+            '.ts',
+            'function fn(foo: number) {\n    interface S {\n        foo: number;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    interface S {\n        bar: number;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'interface method signature',
+            '.ts',
+            'function fn(foo: number) {\n    interface S {\n        foo(): number;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    interface S {\n        bar(): number;\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'parameter property',
+            '.ts',
+            'function fn(foo: number) {\n    class Box {\n        constructor(public foo: number) {}\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    class Box {\n        constructor(public bar: number) {}\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'enum member',
+            '.ts',
+            'function fn(foo: number) {\n    enum E {\n        foo = 1,\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    enum E {\n        bar = 1,\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'JSX attribute',
+            '.tsx',
+            'function fn(foo: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <div foo={foo}>{w + c}</div>;\n    return el;\n}',
+            'function fn(bar: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <div bar={bar}>{w + c}</div>;\n    return el;\n}',
+        ],
+        [
+            'static computed string key',
+            '.ts',
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['foo']: x };\n    return c;\n}",
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['bar']: x };\n    return c;\n}",
+        ],
+        [
+            'static computed numeric key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [0]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [1]: x };\n    return c;\n}',
+        ],
+        [
+            'shadowed PropertyAccessExpression',
+            '.ts',
+            'function fn(obj: Record<string, number>, foo: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const d = obj.foo;\n    return d + foo + c;\n}',
+            'function fn(obj: Record<string, number>, bar: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const d = obj.bar;\n    return d + bar + c;\n}',
+        ],
+    ])('preserves isolated %s across files', (_label, ext, fileA, fileB) => {
         const cwd = createFixture({
-            'test/a.test.ts': [
-                accessorHelper('accA', 'foo'),
-                classFieldHelper('clsA', 'foo'),
-                typeSigHelper('sigA', 'foo'),
-            ].join('\n'),
-            'test/b.test.ts': [
-                accessorHelper('accB', 'bar'),
-                classFieldHelper('clsB', 'bar'),
-                typeSigHelper('sigB', 'bar'),
-            ].join('\n'),
+            [`test/a.test${ext}`]: `${fileA}\n`,
+            [`test/b.test${ext}`]: `${fileB}\n`,
         });
 
         expect(runSuiteChecks(makeConfig(), cwd)).toEqual([]);
+    });
+
+    it.each([
+        [
+            'plain constructor parameter',
+            'function fn(foo: number) {\n    class Box {\n        constructor(foo: number) { void foo; }\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
+            'function fn(bar: number) {\n    class Box {\n        constructor(bar: number) { void bar; }\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
+        ],
+        [
+            'dynamic computed property key',
+            'function fn(foo: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [foo]: x };\n    return out[foo] + c;\n}',
+            'function fn(bar: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [bar]: x };\n    return out[bar] + c;\n}',
+        ],
+    ])('still flags renamed %s across files', (_label, fileA, fileB) => {
+        const cwd = createFixture({
+            'test/a.test.ts': `${fileA}\n`,
+            'test/b.test.ts': `${fileB}\n`,
+        });
+
+        const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
+        expect(violations).toHaveLength(1);
+        expect(violations[0]?.file).toBe('test/b.test.ts');
     });
 
     it('ignores different param modifiers, literal object keys, and method declaration keys', () => {

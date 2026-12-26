@@ -338,9 +338,21 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
         ts.isSetAccessorDeclaration(node) ||
         ts.isPropertyDeclaration(node) ||
         ts.isPropertySignature(node) ||
-        ts.isMethodSignature(node)
+        ts.isMethodSignature(node) ||
+        (ts.isParameter(node) && ts.isParameterPropertyDeclaration(node, node.parent)) ||
+        ts.isEnumMember(node) ||
+        ts.isJsxAttribute(node)
     ) {
         return node.name;
+    }
+    if (
+        ts.isComputedPropertyName(node) &&
+        (ts.isStringLiteral(node.expression) ||
+            ts.isNoSubstitutionTemplateLiteral(node.expression) ||
+            ts.isNumericLiteral(node.expression) ||
+            ts.isBigIntLiteral(node.expression))
+    ) {
+        return node.expression;
     }
     if (ts.isBindingElement(node)) {
         return node.propertyName ?? (
