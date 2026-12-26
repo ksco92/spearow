@@ -267,6 +267,10 @@ describe('generateMutants and applyMutant', () => {
             'export function f(\\u0061: boolean): boolean { return!\\u0061; }',
             'export function f(\\u0061: boolean): boolean { return \\u0061; }',
         ],
+        [
+            'export function f(𠮷: boolean): boolean { return!𠮷; }',
+            'export function f(𠮷: boolean): boolean { return 𠮷; }',
+        ],
     ] as const)('pads adjacent characters to avoid token gluing for %s', (source, expected) => {
         const mutants = generateMutants(source, 'src/glue.ts');
 
@@ -610,6 +614,11 @@ describe('runMutate validation, security, and edge cases', () => {
                 noCache: false,
             }));
             expect(badCacheRun.result).toBe(0);
+            const savedCache: unknown = JSON.parse(
+                fs.readFileSync(path.join(cacheDir, 'mutate-cache.json'), 'utf8'),
+            );
+            expect(Array.isArray(savedCache)).toBe(false);
+            expect(Object.values(savedCache as Record<string, unknown>)).toContain('killed');
         } finally {
             spawnSpy.mockRestore();
         }

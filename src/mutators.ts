@@ -158,15 +158,15 @@ function isSkippedNode(node: ts.Node): boolean {
 }
 
 function tokensCouldGlue(left: string, right: string): boolean {
-    if (/[\p{ID_Continue}$\\]/u.test(left) && /[\p{ID_Continue}$\\]/u.test(right)) {
+    if (/[\p{ID_Continue}$\\]$/u.test(left) && /^[\p{ID_Continue}$\\]/u.test(right)) {
         return true;
     }
-    if ((left === '+' && right === '+') || (left === '-' && right === '-')) {
+    if ((left.endsWith('+') && right.startsWith('+')) || (left.endsWith('-') && right.startsWith('-'))) {
         return true;
     }
     return (
-        (left === '/' && (right === '/' || right === '*')) ||
-        (left === '*' && right === '/')
+        (left.endsWith('/') && (right.startsWith('/') || right.startsWith('*'))) ||
+        (left.endsWith('*') && right.startsWith('/'))
     );
 }
 
@@ -252,10 +252,13 @@ export function applyMutant(sourceText: string, mutant: Mutant): string {
             `mutant #${mutant.id} span [${mutant.start}, ${mutant.end}) is out of bounds for length ${sourceText.length}.`,
         );
     }
-    const lead = tokensCouldGlue(sourceText.charAt(mutant.start - 1), mutant.replacement.charAt(0)) ? ' ' : '';
+    const lead = tokensCouldGlue(
+        sourceText.slice(Math.max(0, mutant.start - 2), mutant.start),
+        mutant.replacement.slice(0, 2),
+    ) ? ' ' : '';
     const trail = tokensCouldGlue(
-        mutant.replacement.charAt(mutant.replacement.length - 1),
-        sourceText.charAt(mutant.end),
+        mutant.replacement.slice(-2),
+        sourceText.slice(mutant.end, mutant.end + 2),
     ) ? ' ' : '';
     return sourceText.slice(0, mutant.start) + lead + mutant.replacement + trail + sourceText.slice(mutant.end);
 }

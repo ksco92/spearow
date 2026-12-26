@@ -1,8 +1,12 @@
 import {
+    type ChildProcessByStdio,
     spawn,
 } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type {
+    Readable,
+} from 'node:stream';
 
 import {
     type MaxLintConfig,
@@ -62,12 +66,7 @@ interface CoverageSummary {
 const TS_JEST_HYBRID_MODULE_CODE = 151002;
 const ZERO_STATEMENTS_MESSAGE =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
-/**
- * Path to the bundled Jest runner entrypoint script.
- *
- * @internal
- */
-export const RUN_JEST_SCRIPT: string = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
+const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
 const BLOCK_NETWORK_SCRIPT = path.resolve(__dirname, '..', 'bin', 'block-network.js');
 
 function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
@@ -153,6 +152,50 @@ export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig 
 }
 
 /**
+ * Spawn the bundled Jest runner with network isolation configured.
+ *
+ * @internal
+ * @param cwd - Working directory for Jest execution.
+ * @param jestConfigJson - Serialized Jest configuration JSON.
+ * @param allowNetworkHosts - Hostnames permitted for outbound network access.
+ * @param extraArgs - Additional CLI flags appended after `--no-cache`.
+ * @param detached - Whether to start Jest in its own process group.
+ * @returns Spawned Jest child process with piped stdout and stderr.
+ */
+export function spawnJest(
+    cwd: string,
+    jestConfigJson: string,
+    allowNetworkHosts: readonly string[],
+    extraArgs: readonly string[] = [],
+    detached = false,
+): ChildProcessByStdio<null, Readable, Readable> {
+    return spawn(
+        process.execPath,
+        [
+            '--experimental-vm-modules',
+            RUN_JEST_SCRIPT,
+            '--config',
+            jestConfigJson,
+            '--no-cache',
+            ...extraArgs,
+        ],
+        {
+            cwd,
+            detached,
+            env: {
+                ...process.env,
+                MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(allowNetworkHosts),
+            },
+            stdio: [
+                'ignore',
+                'pipe',
+                'pipe',
+            ],
+        },
+    );
+}
+
+/**
  * Run bundled Jest tests and enforce global coverage thresholds and non-zero statement measurement.
  *
  * @param config - Validated max-lint configuration.
@@ -173,27 +216,10 @@ export async function runTests(
     });
 
     const exitCode = await new Promise<number>((resolve, reject) => {
-        const child = spawn(
-            process.execPath,
-            [
-                '--experimental-vm-modules',
-                RUN_JEST_SCRIPT,
-                '--config',
-                JSON.stringify(jestConfig),
-                '--no-cache',
-            ],
-            {
-                cwd: projectRoot,
-                env: {
-                    ...process.env,
-                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(config.allowNetworkHosts),
-                },
-                stdio: [
-                    'ignore',
-                    'pipe',
-                    'pipe',
-                ],
-            },
+        const child = spawnJest(
+            projectRoot,
+            JSON.stringify(jestConfig),
+            config.allowNetworkHosts,
         );
 
         child.stdout.setEncoding('utf8');

@@ -1,7 +1,6 @@
 import {
     type ChildProcessByStdio,
     execFileSync,
-    spawn,
 } from 'node:child_process';
 import {
     createHash,
@@ -31,8 +30,8 @@ import {
     generateMutants,
 } from './mutators';
 import {
-    RUN_JEST_SCRIPT,
     buildJestConfig,
+    spawnJest,
 } from './test-step';
 
 /**
@@ -409,12 +408,8 @@ function hasInvalidCacheSegment(realNm: string): boolean {
 }
 
 function resolveNodeModulesDir(rootReal: string): string | undefined {
-    const nodeModulesPath = path.join(rootReal, 'node_modules');
-    if (!fs.existsSync(nodeModulesPath)) {
-        return undefined;
-    }
     try {
-        const realNm = fs.realpathSync(nodeModulesPath);
+        const realNm = fs.realpathSync(path.join(rootReal, 'node_modules'));
         const nmRel = path.relative(rootReal, realNm);
         if (nmRel === '' || isEscapingRelative(nmRel) || !fs.statSync(realNm).isDirectory()) {
             return undefined;
@@ -550,12 +545,7 @@ function scheduleTimeoutKill(
     const timer = setTimeout(() => {
         onTimeoutTriggered();
         signalProcessTree(child, useProcessGroup, 'SIGTERM');
-        killTimer = setTimeout(() => {
-            signalProcessTree(child, useProcessGroup, 'SIGKILL');
-            child.stdout.destroy();
-            child.stderr.destroy();
-            onForceKill();
-        }, KILL_GRACE_MS);
+        killTimer = setTimeout(onForceKill, KILL_GRACE_MS);
         killTimer.unref();
     }, timeoutMs);
 
@@ -576,30 +566,15 @@ function runJestOnce(runner: MutantRunnerContext): Promise<JestRunResult> {
         let timedOut = false;
         let settled = false;
 
-        const child = spawn(
-            process.execPath,
+        const child = spawnJest(
+            runner.tempDir,
+            runner.jestConfigJson,
+            runner.allowNetworkHosts,
             [
-                '--experimental-vm-modules',
-                RUN_JEST_SCRIPT,
-                '--config',
-                runner.jestConfigJson,
-                '--no-cache',
                 '--runInBand',
                 '--bail',
             ],
-            {
-                cwd: runner.tempDir,
-                detached: useProcessGroup,
-                env: {
-                    ...process.env,
-                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(runner.allowNetworkHosts),
-                },
-                stdio: [
-                    'ignore',
-                    'pipe',
-                    'pipe',
-                ],
-            },
+            useProcessGroup,
         );
 
         const finish = (status: JestRunResult['status'], extraOutput?: string): void => {
@@ -617,6 +592,13 @@ function runJestOnce(runner: MutantRunnerContext): Promise<JestRunResult> {
             });
         };
 
+        const forceKill = (): void => {
+            signalProcessTree(child, useProcessGroup, 'SIGKILL');
+            child.stdout.destroy();
+            child.stderr.destroy();
+            finish('timeout');
+        };
+
         const timeoutGuard = scheduleTimeoutKill(
             child,
             useProcessGroup,
@@ -624,9 +606,7 @@ function runJestOnce(runner: MutantRunnerContext): Promise<JestRunResult> {
             () => {
                 timedOut = true;
             },
-            () => {
-                finish('timeout');
-            },
+            forceKill,
         );
 
         child.stdout.setEncoding('utf8');
@@ -642,10 +622,7 @@ function runJestOnce(runner: MutantRunnerContext): Promise<JestRunResult> {
         });
         child.on('exit', () => {
             if (timedOut) {
-                signalProcessTree(child, useProcessGroup, 'SIGKILL');
-                child.stdout.destroy();
-                child.stderr.destroy();
-                finish('timeout');
+                forceKill();
             }
         });
         child.on('close', (code) => {
