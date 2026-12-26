@@ -1,6 +1,7 @@
 import * as tsParser from '@typescript-eslint/parser';
 import {
     Linter,
+    type SourceCode,
 } from 'eslint';
 
 import {
@@ -10,28 +11,24 @@ import {
     maxLintPlugin,
 } from '../src/rules';
 import {
+    type AstNode,
+    countFunctionCodeLines,
+} from '../src/rules/ast';
+import {
+    DEFAULT_TSCONFIG,
+    JEST_SHIM_DTS,
     cleanupTempDirs,
-    createTempProject,
+    createTsFixture,
     makeConfig,
     withCapturedStdio,
 } from './helpers';
 
 jest.setTimeout(20000);
 
-const DEFAULT_TSCONFIG = {
+const RULES_TSX_TSCONFIG: Record<string, unknown> = {
     compilerOptions: {
-        target: 'ES2022',
-        module: 'ESNext',
-        moduleResolution: 'bundler',
-        lib: [
-            'ES2022',
-        ],
-        strict: true,
-        noImplicitAny: true,
-        strictNullChecks: true,
-        noImplicitReturns: true,
+        ...(DEFAULT_TSCONFIG.compilerOptions as Record<string, unknown>),
         jsx: 'react',
-        noEmit: true,
     },
     include: [
         'src/**/*.ts',
@@ -40,13 +37,6 @@ const DEFAULT_TSCONFIG = {
         'types/**/*.d.ts',
     ],
 };
-
-const JEST_SHIM_DTS = [
-    'declare function describe(name: string, fn: () => void): void;',
-    'declare function it(name: string, fn: () => void): void;',
-    'declare function expect(value: unknown): { toBe(expected: unknown): void };',
-    '',
-].join('\n');
 
 const ALL_MAX_LINT_RULES = [
     'max-lint/max-comment-ratio',
@@ -60,6 +50,7 @@ const ALL_MAX_LINT_RULES = [
 
 function lintRule(ruleId: string, code: string, filePath = 'src/sample.ts'): Linter.LintMessage[] {
     const linter = new Linter();
+    const isJsx = filePath.endsWith('.tsx');
     return linter.verify(
         code,
         [
@@ -70,8 +61,15 @@ function lintRule(ruleId: string, code: string, filePath = 'src/sample.ts'): Lin
                 ],
                 languageOptions: {
                     parser: tsParser,
-                    ecmaVersion: 'latest',
-                    sourceType: 'module',
+                    parserOptions: {
+                        ecmaVersion: 'latest',
+                        sourceType: 'module',
+                        ...(isJsx ? {
+                            ecmaFeatures: {
+                                jsx: true,
+                            },
+                        } : {}),
+                    },
                 },
                 plugins: {
                     'max-lint': maxLintPlugin,
@@ -102,17 +100,6 @@ function makeLongFunction(statementCount: number, prefix = 'export function long
     ].join('\n');
 }
 
-function createFixture(files: Record<string, string>): string {
-    return createTempProject(
-        undefined,
-        {
-            'tsconfig.json': JSON.stringify(DEFAULT_TSCONFIG, null, 2),
-            ...files,
-        },
-        'max-lint-rules-',
-    );
-}
-
 afterEach(cleanupTempDirs);
 
 describe('max-lint/max-comment-ratio', () => {
@@ -133,7 +120,7 @@ describe('max-lint/max-comment-ratio', () => {
         expect(messages[0].message).toContain('9/20, 45%');
     });
 
-    it('exempts files under 20 non-blank lines, at exactly 40%, or using inline/tag/delimiter lines', () => {
+    it('exempts files under 20 non-blank lines, at exactly 40%, or using inline/tag/delimiter/star lines', () => {
         const shortFile = [
             ...Array.from({
                 length: 19,
@@ -153,21 +140,24 @@ describe('max-lint/max-comment-ratio', () => {
             '/**',
             ' * Short summary.',
             ' *',
+            ' * @example',
+            ' * const a = 1;',
+            ' *',
+            ' * const b = 2;',
+            ' *',
             ' * @param a - First value',
             ' *   wrapped continuation.',
-            ' * @param b - Second value.',
-            ' * @param c - Third value.',
-            ' * @param d - Fourth value.',
-            ' * @param e - Fifth value.',
             ' * @returns Combined sum.',
             ' */',
-            'export function sum(a: number, b: number, c: number, d: number, e: number): number {',
-            '    /* inline */ return a + b + c + d + e;',
+            'export function sum(a: number): number {',
+            '    /* inline */ return a;',
             '}',
             '//',
             '/*',
+            ' * ***',
             ' * block note',
             ' */',
+            '/***/',
             'export const ok = 1;',
             'export const two = 2;',
             'export const three = 3;',
@@ -178,8 +168,8 @@ describe('max-lint/max-comment-ratio', () => {
         expect(lintRule('max-lint/max-comment-ratio', jsDocTagsFile)).toHaveLength(0);
     });
 
-    it('counts non-JSDoc block comment lines toward the ratio', () => {
-        const code = [
+    it('counts non-JSDoc block comments and JSX empty comment lines toward the ratio', () => {
+        const blockCode = [
             '/*',
             ...Array.from({
                 length: 9,
@@ -189,10 +179,27 @@ describe('max-lint/max-comment-ratio', () => {
                 length: 9,
             }, (_, i) => `export const v${i} = ${i};`),
         ].join('\n');
+        const jsxCode = [
+            'export function View(): unknown {',
+            '    return (',
+            '        <div>',
+            ...Array.from({
+                length: 9,
+            }, (_, i) => `            {/* jsx note ${i} */}`),
+            '            <span>hi</span>',
+            '            <span>two</span>',
+            '            <span>three</span>',
+            '            <span>four</span>',
+            '            <span>five</span>',
+            '            <span>six</span>',
+            '            <span>seven</span>',
+            '        </div>',
+            '    );',
+            '}',
+        ].join('\n');
 
-        const messages = lintRule('max-lint/max-comment-ratio', code);
-
-        expect(messages).toHaveLength(1);
+        expect(lintRule('max-lint/max-comment-ratio', blockCode)).toHaveLength(1);
+        expect(lintRule('max-lint/max-comment-ratio', jsxCode, 'src/view.tsx')).toHaveLength(1);
     });
 });
 
@@ -222,7 +229,7 @@ describe('max-lint/max-function-lines', () => {
         expect(arrowMessages).toHaveLength(1);
     });
 
-    it('exempts 60-line functions, comments, blanks, and nested functions or classes', () => {
+    it('exempts 60-line functions, comments, blanks, JSX comments, nested scopes, and empty bodies', () => {
         const exact60 = makeLongFunction(58);
         const withNested = [
             'export function outer(): number {',
@@ -245,14 +252,32 @@ describe('max-lint/max-function-lines', () => {
             '    return total + inner() + new Inner().read();',
             '}',
         ].join('\n');
+        const jsxWithComments = [
+            'export function View(): unknown {',
+            '    return (',
+            '        <div>',
+            ...Array.from({
+                length: 25,
+            }, (_, i) => `            {/* jsx note ${i} */}`),
+            ...Array.from({
+                length: 40,
+            }, (_, i) => `            <span>${i}</span>`),
+            '        </div>',
+            '    );',
+            '}',
+        ].join('\n');
 
         expect(lintRule('max-lint/max-function-lines', exact60)).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', withNested)).toHaveLength(0);
+        expect(lintRule('max-lint/max-function-lines', jsxWithComments, 'src/view.tsx')).toHaveLength(0);
+        expect(countFunctionCodeLines({} as SourceCode, {
+            body: null,
+        } as AstNode)).toBe(0);
     });
 });
 
 describe('max-lint/max-jsdoc-prose', () => {
-    it('flags JSDoc with more than 4 prose lines and ignores tag continuations and delimiters', () => {
+    it('flags JSDoc with more than 4 prose lines and ignores tag continuations, blank @example lines, and delimiters', () => {
         const tooLong = [
             '/**',
             ' * Line one.',
@@ -272,6 +297,10 @@ describe('max-lint/max-jsdoc-prose', () => {
             ' * Line two.',
             ' * Line three.',
             ' * Line four.',
+            ' * @example',
+            ' * const first = 1;',
+            ' *',
+            ' * const second = 2;',
             ' * @param x - First line',
             ' *   wrapped continuation.',
             ' * @returns Same value.',
@@ -287,7 +316,7 @@ describe('max-lint/max-jsdoc-prose', () => {
         expect(lintRule('max-lint/max-jsdoc-prose', clean)).toHaveLength(0);
     });
 
-    it('flags unexported helpers whose JSDoc prose exceeds body lines while exempting exported or separated docs', () => {
+    it('enforces unexported helper prose limits while respecting re-exports, class expressions, and empty bodies', () => {
         const helperTooVerbose = [
             '/**',
             ' * First line.',
@@ -324,6 +353,67 @@ describe('max-lint/max-jsdoc-prose', () => {
             '    }',
             '}',
         ].join('\n');
+        const reexportedAndClassExpr = [
+            '/**',
+            ' * First line.',
+            ' * Second line.',
+            ' */',
+            'function inc(x: number): number {',
+            '    return x + 1;',
+            '}',
+            '/**',
+            ' * First line.',
+            ' * Second line.',
+            ' */',
+            'function def(x: number): number {',
+            '    return x + 2;',
+            '}',
+            'class Named {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    public run(): number { return 1; }',
+            '}',
+            'export const Expr = class {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    public run(): number { return 1; }',
+            '};',
+            'const ReexportedExpr = class {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    public run(): number { return 1; }',
+            '};',
+            'export { inc, Named, ReexportedExpr };',
+            'export default def;',
+        ].join('\n');
+        const overloadsAndDeclare = [
+            'class Overloaded {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    private run(x: string): string;',
+            '    private run(x: number): number;',
+            '    private run(x: string | number): string | number {',
+            '        const y = x;',
+            '        return y;',
+            '    }',
+            '}',
+            'declare class Ambient {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    public call(): void;',
+            '}',
+            'export type Ref = Ambient | Overloaded;',
+        ].join('\n');
         const separatedHeader = [
             '/**',
             ' * Module line one.',
@@ -344,28 +434,87 @@ describe('max-lint/max-jsdoc-prose', () => {
             'export const out = b(1);',
         ].join('\n');
 
-        const helperMessages = lintRule('max-lint/max-jsdoc-prose', helperTooVerbose);
-        const arrowMessages = lintRule('max-lint/max-jsdoc-prose', arrowTooVerbose);
+        expect(lintRule('max-lint/max-jsdoc-prose', helperTooVerbose)[0].messageId).toBe('longerThanBody');
+        expect(lintRule('max-lint/max-jsdoc-prose', arrowTooVerbose)[0].messageId).toBe('longerThanBody');
         const methodMessages = lintRule('max-lint/max-jsdoc-prose', privateMethodTooVerbose);
-
-        expect(helperMessages).toHaveLength(1);
-        expect(helperMessages[0].messageId).toBe('longerThanBody');
-        expect(arrowMessages).toHaveLength(1);
-        expect(arrowMessages[0].messageId).toBe('longerThanBody');
         expect(methodMessages).toHaveLength(1);
         expect(methodMessages[0].line).toBe(2);
+        expect(lintRule('max-lint/max-jsdoc-prose', reexportedAndClassExpr)).toHaveLength(0);
+        expect(lintRule('max-lint/max-jsdoc-prose', overloadsAndDeclare)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', separatedHeader)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', secondDeclarator)).toHaveLength(0);
+    });
+
+    it('checks default exports, class arrow fields, and object literal methods/properties', () => {
+        const defaultTooLong = [
+            '/**',
+            ' * One.',
+            ' * Two.',
+            ' * Three.',
+            ' * Four.',
+            ' * Five.',
+            ' */',
+            'export default (): number => 1;',
+        ].join('\n');
+        const defaultClean = [
+            '/**',
+            ' * One.',
+            ' * Two.',
+            ' */',
+            'export default (): number => 1;',
+        ].join('\n');
+        const fieldBadAndGood = [
+            'export class Box {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    private fail = (): number => 1;',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    public ok = (): number => 1;',
+            '}',
+        ].join('\n');
+        const objectTooLong = [
+            'export const api = {',
+            '    /**',
+            '     * One.',
+            '     * Two.',
+            '     * Three.',
+            '     * Four.',
+            '     * Five.',
+            '     */',
+            '    run(): number { return 1; },',
+            '    /**',
+            '     * One.',
+            '     * Two.',
+            '     */',
+            '    ok: (): number => 2,',
+            '};',
+        ].join('\n');
+
+        expect(lintRule('max-lint/max-jsdoc-prose', defaultTooLong)).toHaveLength(1);
+        expect(lintRule('max-lint/max-jsdoc-prose', defaultClean)).toHaveLength(0);
+        const fieldMessages = lintRule('max-lint/max-jsdoc-prose', fieldBadAndGood);
+        expect(fieldMessages).toHaveLength(1);
+        expect(fieldMessages[0].line).toBe(2);
+        const objectMessages = lintRule('max-lint/max-jsdoc-prose', objectTooLong);
+        expect(objectMessages).toHaveLength(1);
+        expect(objectMessages[0].line).toBe(2);
     });
 });
 
 describe('max-lint/no-documented-absence', () => {
-    it('flags @throws none/nothing/never, Does not throw, and Panics/Throws/Raises none', () => {
+    it('flags @throws absence tags, Does not throw, and Panics/Throws/Raises none', () => {
         const cases = [
             '/**\n * @throws none\n */\nexport const a = 1;',
             '/**\n * @throws nothing.\n */\nexport const a = 1;',
             '/**\n * @throws - never\n */\nexport const a = 1;',
             '/**\n * @throws {never}\n */\nexport const a = 1;',
+            '/**\n * @throws {nothing}\n */\nexport const a = 1;',
+            '/**\n * @throws {n/a}\n */\nexport const a = 1;',
             '/**\n * @throws Does not throw.\n */\nexport const a = 1;',
             '// Panics: never\nexport const a = 1;',
             '/*\n * Raises: nothing\n */\nexport const a = 1;',
@@ -376,37 +525,53 @@ describe('max-lint/no-documented-absence', () => {
         }
     });
 
-    it('exempts real @throws descriptions and string literals', () => {
+    it('exempts legitimate @throws prose, string literals, and stays linear on repeated braces', () => {
         const clean = [
             '/**',
+            ' * @throws {TypeError} None of the arguments were strings.',
+            ' * @throws {Error} Never returns when called after close.',
             ' * @throws {Error} - When the key is never found.',
             ' */',
             "export const sample = '@throws none';",
             '// Throws: TypeError when input is missing',
         ].join('\n');
+        const adversarial = `// ${'@throws {'.repeat(10000)}\nexport const ok = 1;\n`;
 
         expect(lintRule('max-lint/no-documented-absence', clean)).toHaveLength(0);
+        const start = performance.now();
+        expect(lintRule('max-lint/no-documented-absence', adversarial)).toHaveLength(0);
+        expect(performance.now() - start).toBeLessThan(1000);
     });
 });
 
 describe('max-lint/no-single-use-helper', () => {
-    it('flags unexported top-level one-statement functions and const arrows referenced at most once', () => {
+    it('flags unexported top-level one-statement helpers referenced at most once, including type-only exports', () => {
         const code = [
             'function once(x: number): number {',
             '    return x + 1;',
             '}',
             'const unused = (x: number): number => x * 2;',
+            'function typeOnly(x: number): number {',
+            '    return x;',
+            '}',
+            'function inlineTypeOnly(x: number): number {',
+            '    return x;',
+            '}',
             'export const result = once(1);',
+            'export type { typeOnly };',
+            'export { type inlineTypeOnly, result as value };',
         ].join('\n');
 
         const messages = lintRule('max-lint/no-single-use-helper', code);
 
-        expect(messages).toHaveLength(2);
-        expect(messages[0].message).toContain('once');
-        expect(messages[1].message).toContain('unused');
+        expect(messages).toHaveLength(4);
+        expect(messages.map((msg) => msg.message).join('\n')).toContain('once');
+        expect(messages.map((msg) => msg.message).join('\n')).toContain('unused');
+        expect(messages.map((msg) => msg.message).join('\n')).toContain('typeOnly');
+        expect(messages.map((msg) => msg.message).join('\n')).toContain('inlineTypeOnly');
     });
 
-    it('exempts reused, exported, re-exported, default-exported, multi-statement, empty, and recursive helpers', () => {
+    it('exempts reused, exported, re-exported, default/TSExportAssignment, multi-statement, empty, and recursive helpers', () => {
         const code = [
             'function twice(x: number): number {',
             '    return x + 1;',
@@ -419,6 +584,9 @@ describe('max-lint/no-single-use-helper', () => {
             'function fact(n: number): number {',
             '    return n <= 1 ? 1 : n * fact(n - 1);',
             '}',
+            'const namedFact = function self(n: number): number {',
+            '    return n <= 1 ? 1 : n * self(n - 1);',
+            '};',
             'function reexported(x: number): number {',
             '    return x;',
             '}',
@@ -426,14 +594,21 @@ describe('max-lint/no-single-use-helper', () => {
             '    return x;',
             '}',
             'export function exported(x: number): number {',
-            '    return twice(x) + twice(x) + twoStatements(x) + fact(x);',
+            '    return twice(x) + twice(x) + twoStatements(x) + fact(x) + namedFact(x);',
             '}',
             'export { reexported };',
             'export default def;',
             'export const callEmpty = (): void => empty();',
         ].join('\n');
+        const cjsExport = [
+            'function main(x: number): number {',
+            '    return x + 1;',
+            '}',
+            'export = main;',
+        ].join('\n');
 
         expect(lintRule('max-lint/no-single-use-helper', code)).toHaveLength(0);
+        expect(lintRule('max-lint/no-single-use-helper', cjsExport)).toHaveLength(0);
     });
 });
 
@@ -454,7 +629,7 @@ describe('max-lint/no-constant-alias', () => {
         expect(messages[2].message).toContain('THIRD_ALIAS');
     });
 
-    it('exempts exported, re-exported, non-UPPER_SNAKE, non-identifier, and local constants', () => {
+    it('exempts exported, re-exported, TSExportAssignment, non-UPPER_SNAKE, non-identifier, and local constants', () => {
         const code = [
             'const BASE_TIMEOUT = 10;',
             'export const EXPORTED_ALIAS = BASE_TIMEOUT;',
@@ -467,19 +642,27 @@ describe('max-lint/no-constant-alias', () => {
             '}',
             'export { REEXPORTED_ALIAS };',
         ].join('\n');
+        const cjsAlias = [
+            'const BASE_TIMEOUT = 10;',
+            'const EXPORTED_ALIAS = BASE_TIMEOUT;',
+            'export = EXPORTED_ALIAS;',
+        ].join('\n');
 
         expect(lintRule('max-lint/no-constant-alias', code)).toHaveLength(0);
+        expect(lintRule('max-lint/no-constant-alias', cjsAlias)).toHaveLength(0);
     });
 });
 
 describe('max-lint/no-stateless-wrapper-class', () => {
-    it('flags *Manager, *Helper, *Handler, and *Service classes with 1-2 methods and no state', () => {
+    it('flags *Manager, *Helper, *Handler, and *Service classes with 1-2 real methods and no state', () => {
         const code = [
             'export class UserManager {',
             '    public one(): number { return 1; }',
             '}',
             'export class PathHelper {',
-            '    public one(): number { return 1; }',
+            '    public one(x: string): string;',
+            '    public one(x: number): number;',
+            '    public one(x: string | number): string | number { return x; }',
             '    public two(): number { return 2; }',
             '}',
             'export class EventHandler {',
@@ -495,7 +678,7 @@ describe('max-lint/no-stateless-wrapper-class', () => {
         expect(messages).toHaveLength(4);
     });
 
-    it('exempts classes with constructor, fields, superclass, 0 or 3+ methods, or other names', () => {
+    it('exempts classes with constructor, fields, superclass, declare class, 0 or 3+ methods, or other names', () => {
         const code = [
             'class Base {}',
             'export class SubService extends Base {',
@@ -512,6 +695,9 @@ describe('max-lint/no-stateless-wrapper-class', () => {
             'export class StaticFieldHandler {',
             '    public static readonly version = 1;',
             '    public run(): number { return StaticFieldHandler.version; }',
+            '}',
+            'export declare class AmbientService {',
+            '    public run(): void;',
             '}',
             'export class EmptyService {}',
             'export class BigService {',
@@ -530,7 +716,7 @@ describe('max-lint/no-stateless-wrapper-class', () => {
 
 describe('runLint integration for new built-in rules, test relaxation, and perFileIgnores', () => {
     it('enforces no-empty, eqeqeq, consistent-type-imports, and member-ordering', async () => {
-        const cwd = createFixture({
+        const cwd = createTsFixture({
             'src/types.ts': [
                 '/**',
                 ' * Sample record.',
@@ -573,7 +759,7 @@ describe('runLint integration for new built-in rules, test relaxation, and perFi
                 '}',
                 '',
             ].join('\n'),
-        });
+        }, RULES_TSX_TSCONFIG, 'max-lint-rules-');
 
         const {
             result: code,
@@ -587,8 +773,68 @@ describe('runLint integration for new built-in rules, test relaxation, and perFi
         expect(stdout).toContain('@typescript-eslint/member-ordering');
     });
 
+    it('passes clean code using non-empty catch, strict equality, inline type imports, and ordered members', async () => {
+        const cwd = createTsFixture({
+            'src/types.ts': [
+                '/**',
+                ' * Sample record.',
+                ' */',
+                'export interface Item {',
+                '    id: number;',
+                '}',
+                '',
+            ].join('\n'),
+            'src/good.ts': [
+                'import {',
+                '    type Item,',
+                "} from './types';",
+                '',
+                '/**',
+                ' * Class following member ordering.',
+                ' */',
+                'export class Box {',
+                '    private value: number;',
+                '    public constructor(value: number) {',
+                '        this.value = value;',
+                '    }',
+                '    /**',
+                '     * Return stored value.',
+                '     *',
+                '     * @param other - Item to compare.',
+                '     * @returns Numeric result.',
+                '     */',
+                '    public read(other: Item): number {',
+                '        try {',
+                '            if (this.value === other.id) {',
+                '                return this.secret();',
+                '            }',
+                '        } catch {',
+                '            return -1;',
+                '        }',
+                '        return 0;',
+                '    }',
+                '    protected inspect(): number {',
+                '        return this.value;',
+                '    }',
+                '    private secret(): number {',
+                '        return this.inspect();',
+                '    }',
+                '}',
+                '',
+            ].join('\n'),
+        }, RULES_TSX_TSCONFIG, 'max-lint-rules-');
+
+        const {
+            result: code,
+            stdout,
+        } = await withCapturedStdio(() => runLint(makeConfig(), cwd, true));
+
+        expect(stdout).toBe('');
+        expect(code).toBe(0);
+    });
+
     it('disables max-lint/max-function-lines in *.test.ts and *.test.tsx', async () => {
-        const cwd = createFixture({
+        const cwd = createTsFixture({
             'types/jest.d.ts': JEST_SHIM_DTS,
             'src/index.ts': 'export const ok = 1;\n',
             'test/long.test.ts': [
@@ -611,7 +857,7 @@ describe('runLint integration for new built-in rules, test relaxation, and perFi
                 '});',
                 '',
             ].join('\n'),
-        });
+        }, RULES_TSX_TSCONFIG, 'max-lint-rules-');
 
         const {
             result: code,
@@ -623,7 +869,7 @@ describe('runLint integration for new built-in rules, test relaxation, and perFi
     });
 
     it('allows perFileIgnores to disable every max-lint rule', async () => {
-        const cwd = createFixture({
+        const cwd = createTsFixture({
             'src/ignored.ts': [
                 '// @throws none',
                 'const BASE_VAL = 1;',
@@ -661,7 +907,7 @@ describe('runLint integration for new built-in rules, test relaxation, and perFi
                 }, (_, i) => `export const c${i} = ${i};`),
                 '',
             ].join('\n'),
-        });
+        }, RULES_TSX_TSCONFIG, 'max-lint-rules-');
 
         const withoutIgnore = await withCapturedStdio(() => runLint(makeConfig(), cwd, true));
         expect(withoutIgnore.result).toBe(1);

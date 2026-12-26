@@ -15,9 +15,11 @@ import {
     runLint,
 } from '../src/lint';
 import {
+    DEFAULT_TSCONFIG,
+    JEST_SHIM_DTS,
     cleanupTempDirs,
     createTempDir,
-    createTempProject,
+    createTsFixture as createFixture,
     makeConfig,
     withCapturedStdio,
 } from './helpers';
@@ -30,29 +32,9 @@ interface LintResult {
     stderr: string;
 }
 
-const DEFAULT_TSCONFIG = {
-    compilerOptions: {
-        target: 'ES2022',
-        module: 'ESNext',
-        moduleResolution: 'bundler',
-        lib: [
-            'ES2022',
-        ],
-        strict: true,
-        noImplicitAny: true,
-        strictNullChecks: true,
-        noImplicitReturns: true,
-        noEmit: true,
-    },
-    include: [
-        'src/**/*.ts',
-        'test/**/*.ts',
-    ],
-};
-
 const REACT_TSCONFIG = {
     compilerOptions: {
-        ...DEFAULT_TSCONFIG.compilerOptions,
+        ...(DEFAULT_TSCONFIG.compilerOptions as Record<string, unknown>),
         lib: [
             'ES2022',
             'DOM',
@@ -106,16 +88,6 @@ const REACT_SHIM_DTS = [
     '',
 ].join('\n');
 
-const JEST_SHIM_DTS = [
-    'declare function describe(name: string, fn: () => void): void;',
-    'declare const it: {',
-    '    (name: string, fn: () => void): void;',
-    '    skip(name: string, fn: () => void): void;',
-    '};',
-    'declare function expect(value: unknown): { toBe(expected: unknown): void };',
-    '',
-].join('\n');
-
 const CLEAN_NODE_SOURCE = [
     '/**',
     ' * Add two numbers together.',
@@ -133,20 +105,6 @@ const CLEAN_NODE_SOURCE = [
     '}',
     '',
 ].join('\n');
-
-function createFixture(
-    files: Record<string, string>,
-    tsconfig: Record<string, unknown> = DEFAULT_TSCONFIG,
-): string {
-    return createTempProject(
-        undefined,
-        {
-            'tsconfig.json': JSON.stringify(tsconfig, null, 2),
-            ...files,
-        },
-        'max-lint-lint-',
-    );
-}
 
 async function runCaptured(
     config: MaxLintConfig,

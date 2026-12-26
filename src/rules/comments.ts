@@ -6,23 +6,48 @@ import type {
 import {
     type AstNode,
     type CommentLike,
+    collectCodeLines,
+    collectExcludedRanges,
+    collectExportedNames,
     countFunctionCodeLines,
     getCommentProseLines,
     isJsDocComment,
 } from './ast';
 
 const MIN_NON_BLANK_LINES = 20;
+const MAX_COMMENT_RATIO_PERCENT = 40;
 const MAX_JSDOC_PROSE_LINES = 4;
 
 const ABSENCE_PATTERNS: RegExp[] = [
-    /@(?:throws|exception)\b(?:\s*\{[^}]*\})?\s*(?:[-:]\s*)?(?:none|nothing|never|n\/a|does\s+not\s+throw|never\s+throws?)\b/i,
-    /@(?:throws|exception)\s*\{\s*(?:never|none)\s*\}/i,
+    /@(?:throws|exception)\b(?:\s*\{[^{}]*\})?\s*(?:[-:]\s*)?(?:(?:none|nothing|never|n\/a)\.?\s*$|does\s+not\s+throw\b|never\s+throws?\b)/i,
+    /@(?:throws|exception)\s*\{\s*(?:never|none|nothing|n\/a)\s*\}/i,
     /\b(?:panics|throws|raises)\s*:\s*(?:none|nothing|never|n\/a)\b/i,
 ];
 
 function isExportedDeclaration(node: AstNode): boolean {
     const parentType = node.parent?.type;
     return parentType === 'ExportNamedDeclaration' || parentType === 'ExportDefaultDeclaration';
+}
+
+function isNamedExported(node: AstNode, exportedNames: Set<string>): boolean {
+    return node.id?.type === 'Identifier' && typeof node.id.name === 'string' && exportedNames.has(node.id.name);
+}
+
+function isClassExported(classNode: AstNode | null | undefined, exportedNames: Set<string>): boolean {
+    if (!classNode) {
+        return false;
+    }
+    if (isExportedDeclaration(classNode) || isNamedExported(classNode, exportedNames)) {
+        return true;
+    }
+    if (classNode.type === 'ClassExpression' && classNode.parent?.type === 'VariableDeclarator') {
+        const decl = classNode.parent.parent;
+        if (decl && isExportedDeclaration(decl)) {
+            return true;
+        }
+        return isNamedExported(classNode.parent, exportedNames);
+    }
+    return false;
 }
 
 function getLeadingJsDoc(sourceCode: SourceCode, target: AstNode): CommentLike | null {
@@ -40,67 +65,82 @@ function getLeadingJsDoc(sourceCode: SourceCode, target: AstNode): CommentLike |
     return last;
 }
 
-function resolveCallableTarget(node: AstNode): {
+function resolveCallableTarget(
+    node: AstNode,
+    exportedNames: Set<string>,
+): {
     target: AstNode;
     isUnexportedHelper: boolean;
 } | null {
     if (node.type === 'FunctionDeclaration') {
-        const exported = isExportedDeclaration(node);
+        const exported = isExportedDeclaration(node) || isNamedExported(node, exportedNames);
         return {
-            target: exported && node.parent ? node.parent : node,
+            target: isExportedDeclaration(node) && node.parent ? node.parent : node,
             isUnexportedHelper: !exported,
         };
     }
 
-    if (node.type === 'MethodDefinition') {
-        const classNode = node.parent?.parent;
-        const isPrivate = node.accessibility === 'private' || node.key && (node.key as AstNode).type === 'PrivateIdentifier';
-        const classExported = classNode ? isExportedDeclaration(classNode) : false;
+    const parent = node.parent;
+    if (node.type === 'MethodDefinition' || (parent?.type === 'PropertyDefinition' && parent.value === node)) {
+        const member = node.type === 'MethodDefinition' ? node : parent as AstNode;
+        const classNode = member.parent?.parent;
+        const isPrivate = member.accessibility === 'private' || (member.key as AstNode | undefined)?.type === 'PrivateIdentifier';
         return {
-            target: node,
-            isUnexportedHelper: Boolean(isPrivate) || !classExported,
+            target: member,
+            isUnexportedHelper: Boolean(isPrivate) || !isClassExported(classNode, exportedNames),
         };
     }
 
-    const declarator = node.parent;
-    const declaration = declarator?.parent;
+    if (!parent) {
+        return null;
+    }
+    if (parent.type === 'ExportDefaultDeclaration' && parent.declaration === node) {
+        return {
+            target: parent,
+            isUnexportedHelper: false,
+        };
+    }
+    if (parent.type === 'Property' && parent.value === node) {
+        return {
+            target: parent,
+            isUnexportedHelper: false,
+        };
+    }
+
+    const declaration = parent.parent;
     if (
-        !declarator ||
-        declarator.type !== 'VariableDeclarator' ||
+        parent.type !== 'VariableDeclarator' ||
         !declaration ||
         declaration.type !== 'VariableDeclaration' ||
         !declaration.declarations ||
-        declaration.declarations[0] !== declarator
+        declaration.declarations[0] !== parent
     ) {
         return null;
     }
 
-    const exported = isExportedDeclaration(declaration);
+    const exported = isExportedDeclaration(declaration) || isNamedExported(parent, exportedNames);
     return {
-        target: exported && declaration.parent ? declaration.parent : declaration,
+        target: isExportedDeclaration(declaration) && declaration.parent ? declaration.parent : declaration,
         isUnexportedHelper: !exported,
     };
 }
 
 /**
- * Rule rejecting files where pure comment and JSDoc prose lines exceed 40% of non-blank lines.
+ * Rule rejecting files whose pure comment and JSDoc prose lines exceed the configured share of non-blank lines.
  */
 export const maxCommentRatioRule: Rule.RuleModule = {
     meta: {
         type: 'suggestion',
         docs: {
-            description: 'Limit pure comment and JSDoc prose lines to 40% of non-blank lines (minimum 20 non-blank lines).',
+            description: `Limit pure comment and JSDoc prose lines to ${MAX_COMMENT_RATIO_PERCENT}% of non-blank lines (minimum ${MIN_NON_BLANK_LINES} non-blank lines).`,
         },
         schema: [],
         messages: {
-            tooManyComments: 'Comment and JSDoc prose lines ({{comments}}/{{total}}, {{percent}}%) exceed 40% of non-blank lines.',
+            tooManyComments: `Comment and JSDoc prose lines ({{comments}}/{{total}}, {{percent}}%) exceed ${MAX_COMMENT_RATIO_PERCENT}% of non-blank lines.`,
         },
     },
     /**
      * Create listeners enforcing the comment-ratio limit for the current file.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         const {
@@ -113,23 +153,20 @@ export const maxCommentRatioRule: Rule.RuleModule = {
                     return;
                 }
 
-                const codeLines = new Set<number>();
-                for (const token of sourceCode.ast.tokens) {
-                    for (let line = token.loc.start.line; line <= token.loc.end.line; line += 1) {
-                        codeLines.add(line);
-                    }
-                }
+                const excludedRanges: [number, number][] = [];
+                collectExcludedRanges(sourceCode, node as unknown as AstNode, excludedRanges, false);
+                const codeLines = collectCodeLines(sourceCode, sourceCode.ast.tokens, excludedRanges);
 
                 const commentLines = new Set<number>();
                 for (const comment of sourceCode.getAllComments() as CommentLike[]) {
-                    for (const entry of getCommentProseLines(comment)) {
-                        if (!codeLines.has(entry.line)) {
-                            commentLines.add(entry.line);
+                    for (const line of getCommentProseLines(comment)) {
+                        if (!codeLines.has(line)) {
+                            commentLines.add(line);
                         }
                     }
                 }
 
-                if (commentLines.size * 5 > nonBlankLines * 2) {
+                if (commentLines.size * 100 > nonBlankLines * MAX_COMMENT_RATIO_PERCENT) {
                     const percent = Math.round((commentLines.size / nonBlankLines) * 100);
                     context.report({
                         node,
@@ -151,34 +188,32 @@ export const maxCommentRatioRule: Rule.RuleModule = {
 };
 
 /**
- * Rule capping function/method JSDoc prose at 4 lines and unexported helper prose at body length.
+ * Rule capping function/method JSDoc prose lines and keeping unexported helper prose within its body length.
  */
 export const maxJsDocProseRule: Rule.RuleModule = {
     meta: {
         type: 'suggestion',
         docs: {
-            description: 'Cap function and method JSDoc prose at 4 lines and keep unexported helper prose within its body length.',
+            description: `Cap function and method JSDoc prose at ${MAX_JSDOC_PROSE_LINES} lines and keep unexported helper prose within its body length.`,
         },
         schema: [],
         messages: {
-            tooLong: 'JSDoc prose has {{prose}} lines, exceeding the maximum of 4 lines.',
+            tooLong: `JSDoc prose has {{prose}} lines, exceeding the maximum of ${MAX_JSDOC_PROSE_LINES} lines.`,
             longerThanBody: 'Unexported helper JSDoc prose ({{prose}} lines) exceeds its code body ({{body}} lines).',
         },
     },
     /**
      * Create listeners enforcing JSDoc prose limits for functions and methods.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         const {
             sourceCode,
         } = context;
+        let exportedNames = new Set<string>();
 
         function check(rawNode: Rule.Node): void {
             const node = rawNode as unknown as AstNode;
-            const resolved = resolveCallableTarget(node);
+            const resolved = resolveCallableTarget(node, exportedNames);
             if (!resolved) {
                 return;
             }
@@ -204,21 +239,26 @@ export const maxJsDocProseRule: Rule.RuleModule = {
                 const fnNode = node.type === 'MethodDefinition'
                     ? (node.value as AstNode)
                     : node;
-                const bodyLines = countFunctionCodeLines(sourceCode, fnNode);
-                if (proseCount > bodyLines) {
-                    context.report({
-                        loc: jsDoc.loc,
-                        messageId: 'longerThanBody',
-                        data: {
-                            prose: String(proseCount),
-                            body: String(bodyLines),
-                        },
-                    });
+                if (fnNode.body) {
+                    const bodyLines = countFunctionCodeLines(sourceCode, fnNode);
+                    if (proseCount > bodyLines) {
+                        context.report({
+                            loc: jsDoc.loc,
+                            messageId: 'longerThanBody',
+                            data: {
+                                prose: String(proseCount),
+                                body: String(bodyLines),
+                            },
+                        });
+                    }
                 }
             }
         }
 
         return {
+            Program(programNode) {
+                exportedNames = collectExportedNames(programNode as unknown as AstNode);
+            },
             FunctionDeclaration: check,
             MethodDefinition: check,
             ArrowFunctionExpression: check,
@@ -243,9 +283,6 @@ export const noDocumentedAbsenceRule: Rule.RuleModule = {
     },
     /**
      * Create listeners checking every comment token for documented absences.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         const {

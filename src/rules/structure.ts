@@ -1,6 +1,7 @@
 import type {
     Rule,
     Scope,
+    SourceCode,
 } from 'eslint';
 
 import {
@@ -71,7 +72,22 @@ function collectHelperCandidates(program: AstNode): HelperCandidate[] {
     return candidates;
 }
 
-function countExternalReferences(variable: Scope.Variable, fnNode: AstNode): number | null {
+function countExternalReferences(
+    variable: Scope.Variable,
+    fnNode: AstNode,
+    sourceCode: SourceCode,
+): number | null {
+    if (fnNode.type === 'FunctionExpression' && fnNode.id?.type === 'Identifier' && typeof fnNode.id.name === 'string') {
+        const fnScope = sourceCode.getScope(fnNode as unknown as Rule.Node);
+        const nameScope = fnScope.upper;
+        if (nameScope?.type === 'function-expression-name') {
+            const innerVar = nameScope.set.get(fnNode.id.name);
+            if (innerVar?.references.some((ref) => !ref.init)) {
+                return null;
+            }
+        }
+    }
+
     const range = fnNode.range;
     let count = 0;
     for (const ref of variable.references) {
@@ -88,24 +104,21 @@ function countExternalReferences(variable: Scope.Variable, fnNode: AstNode): num
 }
 
 /**
- * Rule rejecting functions, methods, and arrow functions exceeding 60 code lines.
+ * Rule rejecting functions, methods, and arrow functions whose body exceeds the configured code-line limit.
  */
 export const maxFunctionLinesRule: Rule.RuleModule = {
     meta: {
         type: 'suggestion',
         docs: {
-            description: 'Limit function, method, and arrow function bodies to 60 non-blank, non-comment code lines.',
+            description: `Limit function, method, and arrow function bodies to ${MAX_FUNCTION_LINES} non-blank, non-comment code lines.`,
         },
         schema: [],
         messages: {
-            tooLong: 'Function body has {{lines}} code lines, exceeding the maximum of 60.',
+            tooLong: `Function body has {{lines}} code lines, exceeding the maximum of ${MAX_FUNCTION_LINES}.`,
         },
     },
     /**
      * Create listeners enforcing the maximum function body line count.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         const {
@@ -136,13 +149,13 @@ export const maxFunctionLinesRule: Rule.RuleModule = {
 };
 
 /**
- * Rule rejecting unexported top-level one-statement helpers referenced at most once.
+ * Rule rejecting unexported top-level non-recursive one-statement helpers referenced at most once.
  */
 export const noSingleUseHelperRule: Rule.RuleModule = {
     meta: {
         type: 'suggestion',
         docs: {
-            description: 'Disallow unexported top-level one-statement helper functions referenced at most once.',
+            description: 'Disallow unexported top-level non-recursive one-statement helper functions referenced at most once.',
         },
         schema: [],
         messages: {
@@ -151,9 +164,6 @@ export const noSingleUseHelperRule: Rule.RuleModule = {
     },
     /**
      * Create listeners detecting single-use top-level one-statement helpers.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         const {
@@ -165,17 +175,13 @@ export const noSingleUseHelperRule: Rule.RuleModule = {
                 const exportedNames = collectExportedNames(program);
                 const rootScope = sourceCode.getScope(programNode);
                 const moduleScope = rootScope.childScopes.find((child) => child.type === 'module') ?? rootScope;
-                const variables = new Map(moduleScope.variables.map((variable) => [
-                    variable.name,
-                    variable,
-                ]));
 
                 for (const candidate of collectHelperCandidates(program)) {
                     if (exportedNames.has(candidate.name)) {
                         continue;
                     }
-                    const variable = variables.get(candidate.name) as Scope.Variable;
-                    const refs = countExternalReferences(variable, candidate.fnNode);
+                    const variable = moduleScope.set.get(candidate.name) as Scope.Variable;
+                    const refs = countExternalReferences(variable, candidate.fnNode, sourceCode);
                     if (refs !== null && refs <= 1) {
                         context.report({
                             node: candidate.reportNode as unknown as Rule.Node,
@@ -208,9 +214,6 @@ export const noConstantAliasRule: Rule.RuleModule = {
     },
     /**
      * Create listeners detecting top-level UPPER_SNAKE constant aliases.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         return {
@@ -269,9 +272,6 @@ export const noStatelessWrapperClassRule: Rule.RuleModule = {
     },
     /**
      * Create listeners detecting stateless wrapper classes with 1-2 methods.
-     *
-     * @param context - ESLint rule execution context.
-     * @returns AST listener map.
      */
     create(context) {
         function check(rawNode: Rule.Node): void {
@@ -301,6 +301,9 @@ export const noStatelessWrapperClassRule: Rule.RuleModule = {
                 if (member.type === 'MethodDefinition') {
                     if (member.kind === 'constructor') {
                         return;
+                    }
+                    if ((member.value as AstNode | undefined)?.body === null) {
+                        continue;
                     }
                     methodCount += 1;
                 }
