@@ -182,13 +182,12 @@ export interface MockChildOptions {
     exitCode?: number | null;
     error?: Error;
     stdout?: string;
-    stderr?: string;
 }
 
 /**
  * Create a synthetic `ChildProcess` for unit tests spying on `child_process.spawn`.
  *
- * @param options - Exit code, error event, or stdio payloads emitted asynchronously.
+ * @param options - Exit code, error event, or stdout payload emitted asynchronously.
  * @returns Mock child process compatible with `spawn` return type.
  */
 export function makeMockChild(
@@ -204,8 +203,6 @@ export function makeMockChild(
             destroy: () => void;
         };
         kill: () => boolean;
-        exitCode: number | null;
-        signalCode: NodeJS.Signals | null;
     };
     child.stdout = Object.assign(new EventEmitter(), {
         setEncoding: (): void => undefined,
@@ -216,14 +213,9 @@ export function makeMockChild(
         destroy: (): void => undefined,
     });
     child.kill = () => true;
-    child.exitCode = null;
-    child.signalCode = null;
     queueMicrotask(() => {
         if (options.stdout !== undefined) {
             child.stdout.emit('data', options.stdout);
-        }
-        if (options.stderr !== undefined) {
-            child.stderr.emit('data', options.stderr);
         }
         if (options.error !== undefined) {
             child.emit('error', options.error);

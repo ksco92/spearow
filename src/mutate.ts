@@ -13,8 +13,6 @@ import type {
     Readable,
 } from 'node:stream';
 
-import * as ts from 'typescript';
-
 import {
     ConfigError,
     IGNORED_DIRS,
@@ -22,7 +20,7 @@ import {
     assertContainedPathsExist,
     isEscapingRelative,
     isPlainObject,
-    resolveContainedPath,
+    readTsconfigWithChain,
     resolveProjectRoot,
     toPosixRelative,
     validateFailUnder,
@@ -339,48 +337,21 @@ function resolveTargetPaths(
     };
 }
 
-function collectTsconfigChain(rootReal: string, tsconfigRel: string): string[] {
-    const resolved = path.resolve(rootReal, tsconfigRel);
-    if (!fs.existsSync(resolved)) {
-        return [];
-    }
-    const real = fs.realpathSync(resolved);
-    const configFile = ts.readJsonConfigFile(real, ts.sys.readFile);
-    ts.parseJsonSourceFileConfigFileContent(configFile, ts.sys, path.dirname(real), undefined, real);
-    return [
-        real,
-        ...(configFile.extendedSourceFiles ?? []),
-    ].filter((filePath) => fs.existsSync(filePath));
-}
-
-function computeSharedInputsHash(ctx: MutateContext): string {
-    const testAndRootFiles = collectContainedFiles(
-        ctx.rootReal,
-        [
-            'package.json',
-            ...ctx.config.testPaths,
-            ...ctx.effectiveTestPaths,
-        ],
-        () => true,
-    );
+function computeWorkspaceDigests(ctx: MutateContext): [string, string][] {
+    const workspaceFiles = collectContainedFiles(ctx.rootReal, [
+        '.',
+    ], () => true);
+    const resolvedTsconfig = path.resolve(ctx.rootReal, ctx.config.tsconfig);
+    const tsconfigChain = fs.existsSync(resolvedTsconfig)
+        ? readTsconfigWithChain(fs.realpathSync(resolvedTsconfig)).chain
+            .filter((filePath) => fs.existsSync(filePath))
+        : [];
     const allFiles = Array.from(new Set<string>([
-        ...testAndRootFiles,
-        ...collectTsconfigChain(ctx.rootReal, ctx.config.tsconfig),
+        ...workspaceFiles,
+        ...tsconfigChain,
     ])).sort();
 
-    const hash = createHash('sha256');
-    for (const filePath of allFiles) {
-        hash.update(toPosixRelative(ctx.rootReal, filePath));
-        hash.update('\0');
-        hash.update(fs.readFileSync(filePath));
-        hash.update('\0');
-    }
-    return hash.digest('hex');
-}
-
-function computeSourceFileDigests(ctx: MutateContext): [string, string][] {
-    const sourceFiles = collectContainedFiles(ctx.rootReal, ctx.config.paths, () => true);
-    return sourceFiles.map((filePath) => {
+    return allFiles.map((filePath) => {
         const rel = toPosixRelative(ctx.rootReal, filePath);
         const digest = createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
         return [
@@ -388,6 +359,29 @@ function computeSourceFileDigests(ctx: MutateContext): [string, string][] {
             digest,
         ];
     });
+}
+
+function getOtherSourcesHash(
+    targetRel: string,
+    workspaceDigests: [string, string][],
+    memo: Map<string, string>,
+): string {
+    const existing = memo.get(targetRel);
+    if (existing !== undefined) {
+        return existing;
+    }
+    const hasher = createHash('sha256');
+    for (const [
+        rel,
+        digest,
+    ] of workspaceDigests) {
+        if (rel !== targetRel) {
+            hasher.update(`${rel}\0${digest}\0`);
+        }
+    }
+    const result = hasher.digest('hex');
+    memo.set(targetRel, result);
+    return result;
 }
 
 function hasInvalidCacheSegment(realNm: string): boolean {
@@ -414,7 +408,7 @@ function hasInvalidCacheSegment(realNm: string): boolean {
     return false;
 }
 
-function resolveCacheFilePath(rootReal: string): string | undefined {
+function resolveNodeModulesDir(rootReal: string): string | undefined {
     const nodeModulesPath = path.join(rootReal, 'node_modules');
     if (!fs.existsSync(nodeModulesPath)) {
         return undefined;
@@ -425,13 +419,18 @@ function resolveCacheFilePath(rootReal: string): string | undefined {
         if (nmRel === '' || isEscapingRelative(nmRel) || !fs.statSync(realNm).isDirectory()) {
             return undefined;
         }
-        if (hasInvalidCacheSegment(realNm)) {
-            return undefined;
-        }
-        return resolveContainedPath(realNm, path.join(...CACHE_SEGMENTS), 'mutate cache', false);
+        return realNm;
     } catch {
         return undefined;
     }
+}
+
+function resolveCacheFilePath(rootReal: string): string | undefined {
+    const realNm = resolveNodeModulesDir(rootReal);
+    if (realNm === undefined || hasInvalidCacheSegment(realNm)) {
+        return undefined;
+    }
+    return path.join(realNm, ...CACHE_SEGMENTS);
 }
 
 function loadMutateCache(cacheFile: string | undefined): Record<string, CachedOutcome> {
@@ -506,13 +505,9 @@ function stageTempWorkspace(rootReal: string): string {
             }
         });
 
-        const nodeModulesPath = path.join(rootReal, 'node_modules');
-        if (fs.existsSync(nodeModulesPath)) {
-            const realNm = fs.realpathSync(nodeModulesPath);
-            const nmRel = path.relative(rootReal, realNm);
-            if (nmRel !== '' && !isEscapingRelative(nmRel) && fs.statSync(realNm).isDirectory()) {
-                fs.symlinkSync(realNm, path.join(tempDir, 'node_modules'), 'dir');
-            }
+        const realNm = resolveNodeModulesDir(rootReal);
+        if (realNm !== undefined) {
+            fs.symlinkSync(realNm, path.join(tempDir, 'node_modules'), 'dir');
         }
         return tempDir;
     } catch (error: unknown) {
@@ -855,8 +850,7 @@ function partitionCachedMutants(
         };
     }
 
-    const sharedInputsHash = computeSharedInputsHash(ctx);
-    const sourceDigests = computeSourceFileDigests(ctx);
+    const workspaceDigests = computeWorkspaceDigests(ctx);
     const otherSourcesHashes = new Map<string, string>();
     const jestConfigHash = createHash('sha256')
         .update(buildMutateJestConfigJson(ctx.config, ctx.effectiveTestPaths, ctx.rootReal))
@@ -865,27 +859,12 @@ function partitionCachedMutants(
         .digest('hex');
 
     for (const mutant of mutants) {
-        let otherHash = otherSourcesHashes.get(mutant.file);
-        if (otherHash === undefined) {
-            const hasher = createHash('sha256');
-            for (const [
-                rel,
-                digest,
-            ] of sourceDigests) {
-                if (rel !== mutant.file) {
-                    hasher.update(`${rel}\0${digest}\0`);
-                }
-            }
-            otherHash = hasher.digest('hex');
-            otherSourcesHashes.set(mutant.file, otherHash);
-        }
-
+        const otherHash = getOtherSourcesHash(mutant.file, workspaceDigests, otherSourcesHashes);
         const mutatedSource = applyMutant(originalSources.get(mutant.file) as string, mutant);
         const cacheKey = createHash('sha256')
             .update(JSON.stringify([
                 mutant.file,
                 mutatedSource,
-                sharedInputsHash,
                 otherHash,
                 jestConfigHash,
             ]))
@@ -949,10 +928,6 @@ export async function runMutate(
         mutants,
     } = collectFileMutants(targetFiles, rootReal);
     const plan = partitionCachedMutants(ctx, originalSources, mutants, cache, options.noCache);
-
-    if (plan.mutants.length === 0) {
-        return reportAndComputeExitCode(plan.mutants, plan.outcomes, failUnder);
-    }
 
     if (plan.uncached.length > 0) {
         const run = await executeUncachedMutants(ctx, plan, cache, options.noCache);

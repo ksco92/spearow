@@ -176,17 +176,7 @@ function checkAncestorSymlinks(
     }
 }
 
-/**
- * Resolve a project-relative path and verify it stays inside `rootReal` without escaping via symlinks.
- *
- * @internal
- * @param rootReal - Canonical project root directory.
- * @param rawPath - Relative path from config or CLI.
- * @param key - Config key or option label for error messages.
- * @param allowRoot - Whether resolving to the project root itself is permitted.
- * @returns Resolved absolute path inside `rootReal`.
- */
-export function resolveContainedPath(
+function resolveContainedPath(
     rootReal: string,
     rawPath: string,
     key: string,
@@ -528,6 +518,35 @@ function assertNoDisabledLockedFlags(rootReal: string, filePath: string): void {
 }
 
 /**
+ * Parse a resolved tsconfig file and return its command line together with its extends file chain.
+ *
+ * @internal
+ * @param configPath - Canonical real path to the tsconfig file.
+ * @returns Parsed TypeScript command line and unique file paths in the extends chain.
+ */
+export function readTsconfigWithChain(configPath: string): {
+    parsed: ts.ParsedCommandLine;
+    chain: string[];
+} {
+    const configSourceFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
+    const parsed = ts.parseJsonSourceFileConfigFileContent(
+        configSourceFile,
+        ts.sys,
+        path.dirname(configPath),
+        undefined,
+        configPath,
+    );
+    const chain = Array.from(new Set<string>([
+        configPath,
+        ...(configSourceFile.extendedSourceFiles ?? []),
+    ]));
+    return {
+        parsed,
+        chain,
+    };
+}
+
+/**
  * Parse a tsconfig file and verify no locked strictness flag is disabled anywhere in its extends chain.
  *
  * @param cwd - Project root directory.
@@ -542,14 +561,10 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
     }
 
     const configPath = fs.realpathSync(resolvedPath);
-    const configSourceFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
-    const parsed = ts.parseJsonSourceFileConfigFileContent(
-        configSourceFile,
-        ts.sys,
-        path.dirname(configPath),
-        undefined,
-        configPath,
-    );
+    const {
+        parsed,
+        chain,
+    } = readTsconfigWithChain(configPath);
 
     const errors = parsed.errors.filter((diag) => diag.code !== TS_NO_INPUTS_CODE);
     if (errors.length > 0) {
@@ -558,11 +573,6 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
             .join('; ');
         throw new ConfigError(`invalid tsconfig "${relPath}": ${messages}`);
     }
-
-    const chain = new Set<string>([
-        configPath,
-        ...(configSourceFile.extendedSourceFiles ?? []),
-    ]);
 
     for (const filePath of chain) {
         assertNoDisabledLockedFlags(rootReal, filePath);

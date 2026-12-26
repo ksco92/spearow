@@ -30,6 +30,37 @@ jest.setTimeout(30000);
 
 const childProcess = jest.requireActual<typeof nodeChildProcess>('node:child_process');
 
+function queueRuns(
+    spawnSpy: jest.SpyInstance,
+    codes: readonly number[],
+): void {
+    for (const exitCode of codes) {
+        spawnSpy.mockImplementationOnce(() => makeMockChild({
+            exitCode,
+        }));
+    }
+}
+
+function runMathMutate(
+    cwd: string,
+    failUnder: string,
+    extraArgs: string[] = [],
+): Promise<{
+    result: number;
+    stdout: string;
+    stderr: string;
+}> {
+    return withCapturedStdio(() => main([
+        'mutate',
+        'src/math.ts',
+        '--tests',
+        'test/math.test.ts',
+        '--fail-under',
+        failUnder,
+        ...extraArgs,
+    ], cwd));
+}
+
 function initGitRepo(cwd: string): void {
     const gitOpts = {
         cwd,
@@ -227,6 +258,14 @@ describe('generateMutants and applyMutant', () => {
         [
             'export function f(a: number): number { return a*/1/.source.length; }',
             'export function f(a: number): number { return a/ /1/.source.length; }',
+        ],
+        [
+            'export function f(α: boolean): boolean { return!α; }',
+            'export function f(α: boolean): boolean { return α; }',
+        ],
+        [
+            'export function f(\\u0061: boolean): boolean { return!\\u0061; }',
+            'export function f(\\u0061: boolean): boolean { return \\u0061; }',
         ],
     ] as const)('pads adjacent characters to avoid token gluing for %s', (source, expected) => {
         const mutants = generateMutants(source, 'src/glue.ts');
@@ -538,13 +577,10 @@ describe('runMutate validation, security, and edge cases', () => {
             });
             fs.symlinkSync(path.join(cwd, 'src', 'victim.ts'), path.join(cacheDir, 'mutate-cache.json'));
 
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }));
+            queueRuns(spawnSpy, [
+                0,
+                1,
+            ]);
 
             const symlinkCacheRun = await withCapturedStdio(() => runMutate(makeConfig(), cwd, {
                 paths: [
@@ -561,13 +597,10 @@ describe('runMutate validation, security, and edge cases', () => {
             fs.rmSync(path.join(cacheDir, 'mutate-cache.json'));
             fs.writeFileSync(path.join(cacheDir, 'mutate-cache.json'), '[]', 'utf8');
 
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }));
+            queueRuns(spawnSpy, [
+                0,
+                1,
+            ]);
 
             const badCacheRun = await withCapturedStdio(() => runMutate(makeConfig(), cwd, {
                 paths: [
@@ -584,7 +617,7 @@ describe('runMutate validation, security, and edge cases', () => {
 });
 
 describe('runMutate integration', () => {
-    it('passes with exit 0 and 100.00% when all mutants are killed, including with sibling dir symlink', async () => {
+    it('passes with exit 0 and 100.00% when all mutants are killed, including with sibling and ancestor dir symlinks', async () => {
         const sourceText = 'export function add(a: number, b: number): number { return a + b; }\n';
         const cwd = createTempProject(
             {
@@ -609,8 +642,8 @@ describe('runMutate integration', () => {
             },
             'max-lint-mutate-killed-',
         );
-        // Symlink sorting before "src" ensures per-branch cycle tracking does not shadow tempDir/src.
         fs.symlinkSync('src', path.join(cwd, 'a-link'));
+        fs.symlinkSync('..', path.join(cwd, 'src', 'cycle-link'));
 
         const {
             result,
@@ -624,7 +657,7 @@ describe('runMutate integration', () => {
         expect(fs.readFileSync(path.join(cwd, 'src/math.ts'), 'utf8')).toBe(sourceText);
     });
 
-    it('reports surviving mutants, enforces failUnder, caches, and invalidates on sibling source, test helper, or base tsconfig edits', async () => {
+    it('reports surviving mutants, enforces failUnder, caches, and invalidates on sibling, external-to-paths, test helper, or base tsconfig edits', async () => {
         const cwd = createTempProject(
             {
                 name: 'surviving-fixture',
@@ -642,9 +675,11 @@ describe('runMutate integration', () => {
                 'tsconfig.json': JSON.stringify({
                     extends: './tsconfig.base.json',
                 }),
+                'shared/scale.ts': 'export const scale = 1;\n',
                 'src/math.ts': [
+                    "import { scale } from '../shared/scale';",
                     "import { factor } from './helper';",
-                    'export function add(a: number, b: number): number { return (a + b) * factor; }',
+                    'export function add(a: number, b: number): number { return (a + b) * (factor * scale); }',
                     'export function isPos(x: number): boolean { return x > 0; }',
                 ].join('\n'),
                 'src/helper.ts': 'export const factor = 1;\n',
@@ -673,89 +708,47 @@ describe('runMutate integration', () => {
             'test/math.test.ts',
         ], cwd));
         expect(firstRun.result).toBe(1);
-        expect(firstRun.stdout).toContain('SURVIVED src/math.ts:3:54 (comparison): > -> >=');
-        expect(firstRun.stdout).toContain('max-lint: mutation score 33.33% (1 killed, 2 survived, 0 timeout, 0 error out of 3).');
+        expect(firstRun.stdout).toContain('SURVIVED src/math.ts:4:54 (comparison): > -> >=');
+        expect(firstRun.stdout).toContain('max-lint: mutation score 25.00% (1 killed, 3 survived, 0 timeout, 0 error out of 4).');
 
         const cacheFile = path.join(cwd, 'node_modules', '.cache', 'max-lint', 'mutate-cache.json');
         expect(fs.existsSync(cacheFile)).toBe(true);
 
+        const fiveRuns = [
+            0,
+            1,
+            0,
+            0,
+            0,
+        ];
         const spawnSpy = jest.spyOn(childProcess, 'spawn');
         try {
-            const cachedPass = await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '33',
-            ], cwd));
+            const cachedPass = await runMathMutate(cwd, '25');
             expect(cachedPass.result).toBe(0);
             expect(spawnSpy).not.toHaveBeenCalled();
 
-            const cachedFail = await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '34',
-            ], cwd));
+            const cachedFail = await runMathMutate(cwd, '26');
             expect(cachedFail.result).toBe(1);
             expect(spawnSpy).not.toHaveBeenCalled();
 
-            // Editing sibling source file must invalidate cache for src/math.ts.
             fs.writeFileSync(path.join(cwd, 'src/helper.ts'), 'export const factor = 1; // v2\n', 'utf8');
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }));
-            const siblingInvalidated = await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '33',
-            ], cwd));
+            queueRuns(spawnSpy, fiveRuns);
+            const siblingInvalidated = await runMathMutate(cwd, '25');
             expect(siblingInvalidated.result).toBe(0);
-            expect(spawnSpy).toHaveBeenCalledTimes(4);
+            expect(spawnSpy).toHaveBeenCalledTimes(5);
 
-            // Editing a shared test helper under testPaths must invalidate even when --tests targets one file.
+            spawnSpy.mockClear();
+            fs.writeFileSync(path.join(cwd, 'shared/scale.ts'), 'export const scale = 1; // v2\n', 'utf8');
+            queueRuns(spawnSpy, fiveRuns);
+            await runMathMutate(cwd, '25');
+            expect(spawnSpy).toHaveBeenCalledTimes(5);
+
             spawnSpy.mockClear();
             fs.writeFileSync(path.join(cwd, 'test/util.ts'), 'export const expected = 5; // v2\n', 'utf8');
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }));
-            await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '33',
-            ], cwd));
-            expect(spawnSpy).toHaveBeenCalledTimes(4);
+            queueRuns(spawnSpy, fiveRuns);
+            await runMathMutate(cwd, '25');
+            expect(spawnSpy).toHaveBeenCalledTimes(5);
 
-            // Editing extended tsconfig.base.json must invalidate cache.
             spawnSpy.mockClear();
             fs.writeFileSync(
                 path.join(cwd, 'tsconfig.base.json'),
@@ -769,61 +762,23 @@ describe('runMutate integration', () => {
                 }),
                 'utf8',
             );
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }));
-            await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '33',
-            ], cwd));
-            expect(spawnSpy).toHaveBeenCalledTimes(4);
+            queueRuns(spawnSpy, fiveRuns);
+            await runMathMutate(cwd, '25');
+            expect(spawnSpy).toHaveBeenCalledTimes(5);
 
-            // --no-cache bypasses cache hits.
             spawnSpy.mockClear();
-            spawnSpy
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 1,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }))
-                .mockImplementationOnce(() => makeMockChild({
-                    exitCode: 0,
-                }));
-            const noCacheRun = await withCapturedStdio(() => main([
-                'mutate',
-                'src/math.ts',
-                '--tests',
-                'test/math.test.ts',
-                '--fail-under',
-                '33',
+            queueRuns(spawnSpy, fiveRuns);
+            const noCacheRun = await runMathMutate(cwd, '25', [
                 '--no-cache',
-            ], cwd));
+            ]);
             expect(noCacheRun.result).toBe(0);
-            expect(spawnSpy).toHaveBeenCalledTimes(4);
+            expect(spawnSpy).toHaveBeenCalledTimes(5);
         } finally {
             spawnSpy.mockRestore();
         }
     });
 
-    it('compiles and detects surviving compact-syntax mutants without lexical token gluing', async () => {
+    it('compiles and detects surviving compact-syntax ASCII and Unicode mutants without lexical token gluing', async () => {
         const cwd = createTempProject(
             {
                 name: 'glue-fixture',
@@ -838,11 +793,17 @@ describe('runMutate integration', () => {
             },
             {
                 'tsconfig.json': CJS_TSCONFIG,
-                'src/compact.ts': 'export function invert(flag: boolean): boolean { return!flag; }\n',
+                'src/compact.ts': [
+                    'export function invert(flag: boolean): boolean { return!flag; }',
+                    'export function flip(α: boolean): boolean { return!α; }',
+                ].join('\n'),
                 'test/compact.test.ts': [
                     JEST_SHIM_DTS,
-                    "import { invert } from '../src/compact';",
-                    "it('calls invert without asserting result', () => { expect(typeof invert(true)).toBe('boolean'); });",
+                    "import { flip, invert } from '../src/compact';",
+                    "it('calls invert and flip without asserting result', () => {",
+                    "    expect(typeof invert(true)).toBe('boolean');",
+                    "    expect(typeof flip(true)).toBe('boolean');",
+                    '});',
                 ].join('\n'),
             },
             'max-lint-mutate-glue-',
@@ -857,6 +818,7 @@ describe('runMutate integration', () => {
 
         expect(result).toBe(1);
         expect(stdout).toContain('SURVIVED src/compact.ts:1:56 (unary): !flag -> flag');
+        expect(stdout).toContain('SURVIVED src/compact.ts:2:51 (unary): !α -> α');
     });
 
     it('terminates timed-out mutants and their spawned grandchildren promptly without hanging', async () => {

@@ -158,7 +158,7 @@ function isSkippedNode(node: ts.Node): boolean {
 }
 
 function tokensCouldGlue(left: string, right: string): boolean {
-    if (/[A-Za-z0-9_$]/.test(left) && /[A-Za-z0-9_$]/.test(right)) {
+    if (/[\p{ID_Continue}$\\]/u.test(left) && /[\p{ID_Continue}$\\]/u.test(right)) {
         return true;
     }
     if ((left === '+' && right === '+') || (left === '-' && right === '-')) {
