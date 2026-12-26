@@ -146,12 +146,27 @@ export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig 
     };
 }
 
-function runBundledJest(
-    jestConfig: JestConfig,
+/**
+ * Run bundled Jest tests and enforce global coverage thresholds and non-zero statement measurement.
+ *
+ * @param config - Validated max-lint configuration.
+ * @param cwd - Project root directory.
+ * @returns Exit code (`0` on success, `1` on test, coverage, or zero-statement failure).
+ */
+export async function runTests(
+    config: MaxLintConfig,
     cwd: string,
-    allowNetworkHosts: string[],
 ): Promise<number> {
-    return new Promise((resolve, reject) => {
+    validateTestConfig(config);
+
+    const projectRoot = path.resolve(cwd);
+    const jestConfig = buildJestConfig(config, projectRoot);
+    const summaryPath = path.join(jestConfig.coverageDirectory, 'coverage-summary.json');
+    fs.rmSync(summaryPath, {
+        force: true,
+    });
+
+    const exitCode = await new Promise<number>((resolve, reject) => {
         const child = spawn(
             process.execPath,
             [
@@ -162,10 +177,10 @@ function runBundledJest(
                 '--no-cache',
             ],
             {
-                cwd,
+                cwd: projectRoot,
                 env: {
                     ...process.env,
-                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(allowNetworkHosts),
+                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(config.allowNetworkHosts),
                 },
                 stdio: [
                     'ignore',
@@ -188,45 +203,20 @@ function runBundledJest(
             resolve(code ?? 1);
         });
     });
-}
-
-function hasMeasuredStatements(summaryPath: string): boolean {
-    try {
-        const raw = fs.readFileSync(summaryPath, 'utf8');
-        const summary = JSON.parse(raw) as CoverageSummary;
-        const total = summary.total?.statements?.total;
-        return typeof total === 'number' && total > 0;
-    } catch {
-        return false;
-    }
-}
-
-/**
- * Run bundled Jest tests and enforce global coverage thresholds and non-zero statement measurement.
- *
- * @param config - Validated max-lint configuration.
- * @param cwd - Project root directory.
- * @returns Exit code (`0` on success, `1` on test, coverage, or zero-statement failure).
- */
-export async function runTests(
-    config: MaxLintConfig,
-    cwd: string,
-): Promise<number> {
-    validateTestConfig(config);
-
-    const projectRoot = path.resolve(cwd);
-    const jestConfig = buildJestConfig(config, projectRoot);
-    const summaryPath = path.join(jestConfig.coverageDirectory, 'coverage-summary.json');
-    fs.rmSync(summaryPath, {
-        force: true,
-    });
-
-    const exitCode = await runBundledJest(jestConfig, projectRoot, config.allowNetworkHosts);
     if (exitCode !== 0) {
         return 1;
     }
 
-    if (!hasMeasuredStatements(summaryPath)) {
+    let measured: boolean;
+    try {
+        const raw = fs.readFileSync(summaryPath, 'utf8');
+        const summary = JSON.parse(raw) as CoverageSummary;
+        const total = summary.total?.statements?.total;
+        measured = typeof total === 'number' && total > 0;
+    } catch {
+        measured = false;
+    }
+    if (!measured) {
         process.stderr.write(ZERO_STATEMENTS_MESSAGE);
         return 1;
     }

@@ -22,6 +22,9 @@ import {
     IGNORED_DIRS,
     type MaxLintConfig,
 } from './config';
+import {
+    maxLintPlugin,
+} from './rules';
 
 interface EslintReactPlugin extends ESLint.Plugin {
     configs: {
@@ -103,6 +106,11 @@ const BASE_STYLE_RULES: Linter.RulesRecord = {
         'error',
         4,
     ],
+    'no-empty': 'error',
+    eqeqeq: [
+        'error',
+        'always',
+    ],
     'no-warning-comments': [
         'error',
         {
@@ -132,6 +140,29 @@ const TS_FILES = [
     '**/*.ts',
     '**/*.tsx',
 ];
+
+const TEST_FILES = [
+    '**/*.test.ts',
+    '**/*.test.tsx',
+];
+
+const REACT_RULE_OVERRIDES: Linter.RulesRecord = {
+    '@eslint-react/rules-of-hooks': 'off',
+    '@eslint-react/exhaustive-deps': 'off',
+    '@eslint-react/no-class-component': 'error',
+    'react-hooks/rules-of-hooks': 'error',
+    'react-hooks/exhaustive-deps': 'error',
+};
+
+const TEST_BASE_RULES: Linter.RulesRecord = {
+    ...jestPlugin.configs['flat/recommended'].rules,
+    'no-warning-comments': 'off',
+    'max-lint/max-function-lines': 'off',
+    'jsdoc/require-jsdoc': 'off',
+    'jsdoc/require-param': 'off',
+    'jsdoc/require-returns': 'off',
+    '@typescript-eslint/explicit-module-boundary-types': 'off',
+};
 
 const IMPORT_EXTENSIONS = [
     '.ts',
@@ -174,8 +205,36 @@ const TS_CORE_RULES: Linter.RulesRecord = {
     '@typescript-eslint/no-floating-promises': 'error',
     '@typescript-eslint/no-misused-promises': 'error',
     '@typescript-eslint/explicit-module-boundary-types': 'error',
+    '@typescript-eslint/consistent-type-imports': [
+        'error',
+        {
+            prefer: 'type-imports',
+            fixStyle: 'inline-type-imports',
+        },
+    ],
+    '@typescript-eslint/member-ordering': [
+        'error',
+        {
+            default: [
+                'constructor',
+                'public-method',
+                'protected-method',
+                'private-method',
+            ],
+        },
+    ],
     'import-x/no-cycle': 'error',
     'import-x/no-duplicates': 'error',
+};
+
+const MAX_LINT_RULES: Linter.RulesRecord = {
+    'max-lint/max-comment-ratio': 'error',
+    'max-lint/max-function-lines': 'error',
+    'max-lint/max-jsdoc-prose': 'error',
+    'max-lint/no-documented-absence': 'error',
+    'max-lint/no-single-use-helper': 'error',
+    'max-lint/no-constant-alias': 'error',
+    'max-lint/no-stateless-wrapper-class': 'error',
 };
 
 const JSDOC_RULES: Linter.RulesRecord = {
@@ -228,20 +287,6 @@ const JSDOC_RULES: Linter.RulesRecord = {
     'jsdoc/check-tag-names': 'error',
 };
 
-function buildBaseConfig(baseGlobals: Linter.Globals): Linter.Config {
-    return {
-        linterOptions: {
-            reportUnusedDisableDirectives: 'error',
-        },
-        languageOptions: {
-            ecmaVersion: 'latest',
-            sourceType: 'module',
-            globals: baseGlobals,
-        },
-        rules: BASE_STYLE_RULES,
-    };
-}
-
 function buildTypeScriptConfig(
     tsconfigPath: string,
     cwd: string,
@@ -282,6 +327,7 @@ function buildTypeScriptConfig(
             '@typescript-eslint': tsPlugin as unknown as ESLint.Plugin,
             jsdoc: jsdocPlugin,
             'import-x': importX as unknown as ESLint.Plugin,
+            'max-lint': maxLintPlugin,
         },
         settings: {
             'import-x/extensions': IMPORT_EXTENSIONS,
@@ -294,6 +340,7 @@ function buildTypeScriptConfig(
         },
         rules: {
             ...TS_CORE_RULES,
+            ...MAX_LINT_RULES,
             'import-x/order': [
                 'error',
                 orderOptions,
@@ -303,30 +350,21 @@ function buildTypeScriptConfig(
     };
 }
 
-function buildReactConfig(eslintReact: EslintReactPlugin): Linter.Config {
-    return {
-        files: TS_FILES,
-        plugins: {
-            '@eslint-react': eslintReact,
-            'react-hooks': reactHooks as unknown as ESLint.Plugin,
-        },
-        rules: {
-            ...eslintReact.configs['recommended-typescript'].rules,
-            '@eslint-react/rules-of-hooks': 'off',
-            '@eslint-react/exhaustive-deps': 'off',
-            '@eslint-react/no-class-component': 'error',
-            'react-hooks/rules-of-hooks': 'error',
-            'react-hooks/exhaustive-deps': 'error',
-        },
-    };
-}
-
 function buildTestConfig(config: MaxLintConfig, baseGlobals: Linter.Globals): Linter.Config {
-    return {
-        files: [
-            '**/*.test.ts',
-            '**/*.test.tsx',
+    const rules: Linter.RulesRecord = {
+        ...TEST_BASE_RULES,
+        'jest/expect-expect': [
+            'error',
+            {
+                assertFunctionNames: [
+                    'expect',
+                    ...config.assertFunctions,
+                ],
+            },
         ],
+    };
+    return {
+        files: TEST_FILES,
         languageOptions: {
             globals: {
                 ...baseGlobals,
@@ -336,23 +374,7 @@ function buildTestConfig(config: MaxLintConfig, baseGlobals: Linter.Globals): Li
         plugins: {
             jest: jestPlugin as unknown as ESLint.Plugin,
         },
-        rules: {
-            ...jestPlugin.configs['flat/recommended'].rules,
-            'no-warning-comments': 'off',
-            'jsdoc/require-jsdoc': 'off',
-            'jsdoc/require-param': 'off',
-            'jsdoc/require-returns': 'off',
-            '@typescript-eslint/explicit-module-boundary-types': 'off',
-            'jest/expect-expect': [
-                'error',
-                {
-                    assertFunctionNames: [
-                        'expect',
-                        ...config.assertFunctions,
-                    ],
-                },
-            ],
-        },
+        rules,
     };
 }
 
@@ -382,13 +404,33 @@ export async function buildEslintConfig(
                 ...config.exclude,
             ],
         },
-        buildBaseConfig(baseGlobals),
+        {
+            linterOptions: {
+                reportUnusedDisableDirectives: 'error',
+            },
+            languageOptions: {
+                ecmaVersion: 'latest',
+                sourceType: 'module',
+                globals: baseGlobals,
+            },
+            rules: BASE_STYLE_RULES,
+        },
         buildTypeScriptConfig(tsconfigPath, cwd, isReact, jsdocPlugin),
     ];
 
     if (isReact) {
         const eslintReact = await importEsmPlugin<EslintReactPlugin>('@eslint-react/eslint-plugin');
-        configs.push(buildReactConfig(eslintReact));
+        configs.push({
+            files: TS_FILES,
+            plugins: {
+                '@eslint-react': eslintReact,
+                'react-hooks': reactHooks as unknown as ESLint.Plugin,
+            },
+            rules: {
+                ...eslintReact.configs['recommended-typescript'].rules,
+                ...REACT_RULE_OVERRIDES,
+            },
+        });
     }
 
     configs.push(buildTestConfig(config, baseGlobals));

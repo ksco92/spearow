@@ -1,3 +1,4 @@
+import type * as nodeChildProcess from 'node:child_process';
 import {
     EventEmitter,
 } from 'node:events';
@@ -194,7 +195,7 @@ describe('runTests validation and summary edge cases', () => {
             'utf8',
         );
 
-        const childProcess = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+        const childProcess = jest.requireActual<typeof nodeChildProcess>('node:child_process');
         const makeMockChild = (emitCode: number | null): ReturnType<typeof childProcess.spawn> => {
             const child = new EventEmitter() as EventEmitter & {
                 stdout: EventEmitter & {

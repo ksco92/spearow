@@ -422,7 +422,7 @@ describe('runLint rule categories', () => {
     it('exempts non-exported helper class methods from public param/returns rules while enforcing them on exported classes', async () => {
         const cwd = createFixture({
             'src/index.ts': [
-                'class InternalHelper {',
+                'class InternalAdder {',
                 '    /**',
                 '     * Brief internal note.',
                 '     */',
@@ -438,7 +438,7 @@ describe('runLint rule categories', () => {
                 ' * @returns Incremented value.',
                 ' */',
                 'export function run(value: number): number {',
-                '    return new InternalHelper().compute(value);',
+                '    return new InternalAdder().compute(value);',
                 '}',
                 '',
             ].join('\n'),
@@ -451,9 +451,9 @@ describe('runLint rule categories', () => {
             path.join(cwd, 'src', 'index.ts'),
             [
                 '/**',
-                ' * Public service class.',
+                ' * Public adder class.',
                 ' */',
-                'export class PublicService {',
+                'export class PublicAdder {',
                 '    /**',
                 '     * Missing param and returns tags.',
                 '     */',
