@@ -356,6 +356,9 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     if (ts.isTypeReferenceNode(node)) {
         return node.typeName;
     }
+    if (ts.isImportTypeNode(node)) {
+        return node.qualifier;
+    }
     if (
         ts.isExpressionWithTypeArguments(node) &&
         ts.isHeritageClause(node.parent) &&
@@ -378,29 +381,26 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     return undefined;
 }
 
-function isBooleanKeyword(node: ts.Node): boolean {
-    return node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
-}
-
-function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
+function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false, preserveLiterals = false): string {
+    const keepLit = preserveIdent || preserveLiterals;
     if (ts.isStringLiteralLike(node)) {
-        return preserveIdent ? `str:${JSON.stringify(node.text)}` : 'STR';
+        return keepLit ? `str:${JSON.stringify(node.text)}` : 'STR';
     }
     if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
-        return preserveIdent ? `num:${node.text}` : 'NUM';
+        return keepLit ? `num:${node.text}` : 'NUM';
     }
     if (ts.isRegularExpressionLiteral(node)) {
         return 'REG';
     }
-    if (isBooleanKeyword(node)) {
-        return preserveIdent ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
+        return keepLit ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         return 'TPL';
     }
     const signedKey = getSignedNumericKey(node);
     if (signedKey !== undefined) {
-        return preserveIdent ? signedKey : 'NUM';
+        return keepLit ? signedKey : 'NUM';
     }
     if (ts.isPrivateIdentifier(node)) {
         return `priv:${node.text}`;
@@ -412,9 +412,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
         return `qname:${normalizeAst(node.left, local, true)}.${node.right.text}`;
     }
     if (ts.isComputedPropertyName(node)) {
-        const inner = unwrapExpression(node.expression);
-        const isStaticKey = ts.isStringLiteralLike(inner) || ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || isBooleanKeyword(inner) || getSignedNumericKey(inner) !== undefined;
-        return `${node.kind}(${normalizeAst(inner, local, isStaticKey)})`;
+        return `${node.kind}(${normalizeAst(unwrapExpression(node.expression), local, false, true)})`;
     }
     if (ts.isIdentifier(node)) {
         if (preserveIdent || local === undefined || !local.names.has(node.text)) {
@@ -436,7 +434,9 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     }
     const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
-        parts.push(normalizeAst(child, local, child === preservedChild || (preserveIdent && ts.isPropertyAccessExpression(node))));
+        const nextIdent = child === preservedChild || (preserveIdent && ts.isPropertyAccessExpression(node));
+        const nextLit = preserveLiterals || (ts.isImportTypeNode(node) && child === node.argument);
+        parts.push(normalizeAst(child, local, nextIdent, nextLit));
     });
     return `${node.kind}(${parts.join(',')})`;
 }
