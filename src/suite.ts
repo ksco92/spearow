@@ -140,20 +140,16 @@ function collectTestFiles(
             continue;
         }
         const stat = fs.statSync(resolved);
+        const real = fs.realpathSync(resolved);
+        if (isEscapingRelative(path.relative(rootReal, real))) {
+            continue;
+        }
         if (stat.isFile()) {
-            const real = fs.realpathSync(resolved);
-            if (
-                !isEscapingRelative(path.relative(rootReal, real)) &&
-                (real.endsWith('.ts') || real.endsWith('.tsx')) &&
-                !real.endsWith('.d.ts')
-            ) {
+            if ((real.endsWith('.ts') || real.endsWith('.tsx')) && !real.endsWith('.d.ts')) {
                 found.add(real);
             }
         } else if (stat.isDirectory()) {
-            const realDir = fs.realpathSync(resolved);
-            if (!isEscapingRelative(path.relative(rootReal, realDir))) {
-                collectDirTests(realDir, rootReal, found);
-            }
+            collectDirTests(real, rootReal, found);
         }
     }
     return Array.from(found)
@@ -275,7 +271,7 @@ function checkVacuousAssertion(
     }
     const leftArg = receiver.arguments[0];
     const rightArg = node.arguments[0];
-    if (leftArg === undefined || rightArg === undefined || ts.isSpreadElement(leftArg) || ts.isSpreadElement(rightArg)) {
+    if (ts.isSpreadElement(leftArg) || ts.isSpreadElement(rightArg)) {
         return;
     }
     const leftKey = pureExprKey(leftArg);
@@ -377,7 +373,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     ) {
         preservedChild = node.name;
     } else if (ts.isBindingElement(node)) {
-        preservedChild = node.propertyName;
+        preservedChild = node.propertyName ?? (ts.isObjectBindingPattern(node.parent) ? node.name : undefined);
     }
     ts.forEachChild(node, (child) => {
         parts.push(normalizeAst(child, local, child === preservedChild));
@@ -505,7 +501,7 @@ function reportSiblingDuplicates(
     }
     for (const group of groups.values()) {
         const first = group[0];
-        if (group.length >= MIN_SIBLING_TESTS && first !== undefined) {
+        if (group.length >= MIN_SIBLING_TESTS) {
             violations.push({
                 file: relFile,
                 line: first.line,
@@ -546,7 +542,7 @@ function recordTestCall(
         let fingerprintNode: ts.Node = callback.body;
         if (ts.isBlock(callback.body) && callback.body.statements.length === 1) {
             const only = callback.body.statements[0];
-            if (only !== undefined && ts.isExpressionStatement(only)) {
+            if (ts.isExpressionStatement(only)) {
                 fingerprintNode = only.expression;
             }
         }
@@ -754,7 +750,8 @@ export function runSuiteChecks(
             }
             const localCtx = buildLocalContext(helper);
             const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
-            const fingerprint = `${prefix}:${helper.params.length}:${normalizeAst(helper.body, localCtx)}`;
+            const paramSig = helper.params.map((param) => normalizeAst(param.name, localCtx)).join(',');
+            const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
             const existing = seenHelpers.get(fingerprint);
             if (existing === undefined) {
                 seenHelpers.set(fingerprint, {

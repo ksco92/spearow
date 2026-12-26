@@ -210,18 +210,18 @@ describe('MXL027 duplicate test helpers', () => {
     });
 
     it('flags helpers with destructured object/array bindings and nested callback params', () => {
-        const destructured = (name: string, a: string, b: string, c: string): string => [
+        const destructured = (name: string, a: string, b: string, c: string, cbParam: string): string => [
             `function ${name}(input: { first: number; second: number }, list: number[]) {`,
             `    const { first: ${a}, second: ${b} } = input;`,
             `    const [${c}, , tail] = list;`,
-            '    const items = list.map((item) => item + tail);',
+            `    const items = list.map((${cbParam}) => ${cbParam} + tail);`,
             '    const total = items.length;',
             `    return ${a} + ${b} + ${c} + total;`,
             '}',
         ].join('\n');
         const cwd = createFixture({
-            'test/a.test.ts': `${destructured('alpha', 'x', 'y', 'z')}\n`,
-            'test/b.test.ts': `${destructured('beta', 'p', 'q', 'r')}\n`,
+            'test/a.test.ts': `${destructured('alpha', 'x', 'y', 'z', 'item')}\n`,
+            'test/b.test.ts': `${destructured('beta', 'p', 'q', 'r', 'elem')}\n`,
         });
 
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
@@ -229,13 +229,14 @@ describe('MXL027 duplicate test helpers', () => {
         expect(violations[0]?.file).toBe('test/b.test.ts');
     });
 
-    it('ignores swapped params, shorthand keys, binding property names, and generator mismatch', () => {
+    it('ignores swapped params, shorthand keys, binding property names, shorthand/nested destructuring, param destructuring, and generator mismatch', () => {
         const subAB = [
             'function subAB(a: number, b: number) {',
             '    const x = 1;',
             '    const y = 2;',
             '    const z = x + y;',
-            '    return (a - b) + z;',
+            '    const w = z * 2;',
+            '    return (a - b) + w;',
             '}',
         ].join('\n');
         const subBA = [
@@ -243,7 +244,8 @@ describe('MXL027 duplicate test helpers', () => {
             '    const x = 1;',
             '    const y = 2;',
             '    const z = x + y;',
-            '    return (b - a) + z;',
+            '    const w = z * 2;',
+            '    return (b - a) + w;',
             '}',
         ].join('\n');
         const shorthandHelper = (name: string, prop: string): string => [
@@ -256,12 +258,39 @@ describe('MXL027 duplicate test helpers', () => {
             '}',
         ].join('\n');
         const bindingHelper = (name: string, prop: string): string => [
-            `function ${name}(obj: Record<string, number>) {`,
+            `function ${name}(obj: Record<string, number>, ${prop}: number) {`,
             `    const { ${prop}: v } = obj;`,
             '    const a = 1;',
             '    const b = 2;',
             '    const c = a + b;',
-            '    return v + c;',
+            `    return v + c + ${prop};`,
+            '}',
+        ].join('\n');
+        const shorthandDestructure = (name: string, prop: string): string => [
+            `function ${name}(obj: Record<string, number>) {`,
+            `    const { ${prop} } = obj;`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    return ${prop} + c;`,
+            '}',
+        ].join('\n');
+        const nestedDestructure = (name: string, prop: string): string => [
+            `function ${name}(obj: { inner: Record<string, number> }) {`,
+            `    const { inner: { ${prop} } } = obj;`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    return ${prop} + c;`,
+            '}',
+        ].join('\n');
+        const paramDestructure = (name: string, prop: string): string => [
+            `function ${name}({ ${prop} }: Record<string, number>) {`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            '    const d = c + 1;',
+            `    return ${prop} + d;`,
             '}',
         ].join('\n');
         const syncPlain = [
@@ -281,6 +310,9 @@ describe('MXL027 duplicate test helpers', () => {
                 subAB,
                 shorthandHelper('shortA', 'foo'),
                 bindingHelper('bindA', 'foo'),
+                shorthandDestructure('sDestA', 'foo'),
+                nestedDestructure('nDestA', 'foo'),
+                paramDestructure('getFoo', 'foo'),
                 syncPlain,
                 asyncPlain,
             ].join('\n'),
@@ -288,6 +320,9 @@ describe('MXL027 duplicate test helpers', () => {
                 subBA,
                 shorthandHelper('shortB', 'bar'),
                 bindingHelper('bindB', 'bar'),
+                shorthandDestructure('sDestB', 'bar'),
+                nestedDestructure('nDestB', 'bar'),
+                paramDestructure('getBar', 'bar'),
                 syncGen,
                 asyncGenExpr,
             ].join('\n'),
