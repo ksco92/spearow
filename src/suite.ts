@@ -3,8 +3,12 @@ import * as path from 'node:path';
 
 import * as ts from 'typescript';
 
-import type {
-    MaxLintConfig,
+import {
+    ConfigError,
+    IGNORED_DIRS,
+    type MaxLintConfig,
+    isEscapingRelative,
+    isPlainObject,
 } from './config';
 
 /**
@@ -17,14 +21,7 @@ export interface SuiteViolation {
     message: string;
 }
 
-const SKIP_DIRS = new Set<string>([
-    'node_modules',
-    'dist',
-    'build',
-    'coverage',
-    'cdk.out',
-    '.cdk.staging',
-]);
+const SKIP_DIRS = new Set<string>(IGNORED_DIRS);
 
 const EQUALITY_MATCHERS = new Set<string>([
     'toBe',
@@ -36,11 +33,17 @@ const TEST_CALL_NAMES = new Set<string>([
     'it',
     'it.only',
     'it.skip',
+    'it.failing',
     'it.concurrent',
+    'it.concurrent.only',
+    'it.concurrent.skip',
     'test',
     'test.only',
     'test.skip',
+    'test.failing',
     'test.concurrent',
+    'test.concurrent.only',
+    'test.concurrent.skip',
 ]);
 
 const DESCRIBE_CALL_NAMES = new Set<string>([
@@ -49,15 +52,32 @@ const DESCRIBE_CALL_NAMES = new Set<string>([
     'describe.skip',
 ]);
 
+const LOOP_CONDITION_OPERATORS = new Set<ts.SyntaxKind>([
+    ts.SyntaxKind.LessThanToken,
+    ts.SyntaxKind.LessThanEqualsToken,
+    ts.SyntaxKind.ExclamationEqualsEqualsToken,
+]);
+
 const MIN_HELPER_STATEMENTS = 5;
 const MIN_HELPER_LINES = 10;
 const MIN_LOOP_ITEMS = 2;
 const MIN_SIBLING_TESTS = 3;
 
-interface HelperRecord {
-    name: string;
+interface FileLocation {
     file: string;
     line: number;
+}
+
+interface HelperRecord extends FileLocation {
+    name: string;
+}
+
+interface TopLevelHelper {
+    name: string;
+    line: number;
+    isAsync: boolean;
+    params: ts.NodeArray<ts.ParameterDeclaration>;
+    body: ts.Block;
 }
 
 interface SiblingTest {
@@ -65,21 +85,9 @@ interface SiblingTest {
     fingerprint: string;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isInsideRoot(rootReal: string, filePath: string): boolean {
-    const rel = path.relative(rootReal, filePath);
-    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-
-function toPosixRelative(rootReal: string, filePath: string): string {
-    return path.relative(rootReal, filePath).split(path.sep).join('/');
-}
-
-function isTestFileName(fileName: string): boolean {
-    return fileName.endsWith('.test.ts') || fileName.endsWith('.test.tsx');
+interface LocalContext {
+    names: ReadonlySet<string>;
+    map: Map<string, string>;
 }
 
 function collectDirTests(dir: string, rootReal: string, out: Set<string>): void {
@@ -94,11 +102,16 @@ function collectDirTests(dir: string, rootReal: string, out: Set<string>): void 
             }
             continue;
         }
-        if (!isTestFileName(entry.name)) {
+        if (!entry.name.endsWith('.test.ts') && !entry.name.endsWith('.test.tsx')) {
             continue;
         }
-        const real = fs.realpathSync(fullPath);
-        if (isInsideRoot(rootReal, real)) {
+        let real: string;
+        try {
+            real = fs.realpathSync(fullPath);
+        } catch {
+            continue;
+        }
+        if (!isEscapingRelative(path.relative(rootReal, real)) && fs.statSync(real).isFile()) {
             out.add(real);
         }
     }
@@ -118,11 +131,23 @@ function collectTestFiles(
         const stat = fs.statSync(resolved);
         if (stat.isFile()) {
             const real = fs.realpathSync(resolved);
-            if (isInsideRoot(rootReal, real) && (real.endsWith('.ts') || real.endsWith('.tsx')) && !real.endsWith('.d.ts')) {
+            if (
+                !isEscapingRelative(path.relative(rootReal, real)) &&
+                (real.endsWith('.ts') || real.endsWith('.tsx')) &&
+                !real.endsWith('.d.ts')
+            ) {
                 found.add(real);
             }
         } else if (stat.isDirectory()) {
-            collectDirTests(resolved, rootReal, found);
+            let realDir: string;
+            try {
+                realDir = fs.realpathSync(resolved);
+            } catch {
+                continue;
+            }
+            if (!isEscapingRelative(path.relative(rootReal, realDir))) {
+                collectDirTests(realDir, rootReal, found);
+            }
         }
     }
     return Array.from(found)
@@ -215,8 +240,9 @@ function pureExprKey(expr: ts.Expression): string | undefined {
     }
     if (ts.isPropertyAccessExpression(node)) {
         const objKey = pureExprKey(node.expression);
+        const op = node.questionDotToken !== undefined ? '?.' : '.';
         return objKey !== undefined && (objKey.startsWith('id:') || objKey.startsWith('prop:') || objKey === 'kw:this')
-            ? `prop:${objKey}.${node.name.text}`
+            ? `prop:${objKey}${op}${node.name.text}`
             : undefined;
     }
     return undefined;
@@ -258,7 +284,39 @@ function checkVacuousAssertion(
     }
 }
 
-function normalizeAst(node: ts.Node, normalizeIdentifiers: boolean): string {
+function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
+    if (ts.isIdentifier(name)) {
+        out.add(name.text);
+        return;
+    }
+    for (const element of name.elements) {
+        if (!ts.isOmittedExpression(element)) {
+            collectBindingNames(element.name, out);
+        }
+    }
+}
+
+function buildLocalContext(helper: TopLevelHelper): LocalContext {
+    const names = new Set<string>();
+    for (const param of helper.params) {
+        collectBindingNames(param.name, names);
+    }
+    const visit = (node: ts.Node): void => {
+        if (ts.isVariableDeclaration(node)) {
+            collectBindingNames(node.name, names);
+        } else if (ts.isParameter(node)) {
+            collectBindingNames(node.name, names);
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(helper.body);
+    return {
+        names,
+        map: new Map<string, string>(),
+    };
+}
+
+function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
         return 'STR';
     }
@@ -282,7 +340,15 @@ function normalizeAst(node: ts.Node, normalizeIdentifiers: boolean): string {
         return 'NUM';
     }
     if (ts.isIdentifier(node)) {
-        return normalizeIdentifiers ? 'ID' : `id:${node.text}`;
+        if (preserveIdent || local === undefined || !local.names.has(node.text)) {
+            return `id:${node.text}`;
+        }
+        let alias = local.map.get(node.text);
+        if (alias === undefined) {
+            alias = `L${local.map.size}`;
+            local.map.set(node.text, alias);
+        }
+        return alias;
     }
 
     const parts: string[] = [];
@@ -291,8 +357,11 @@ function normalizeAst(node: ts.Node, normalizeIdentifiers: boolean): string {
     } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
         parts.push(`op:${node.operator}`);
     }
+    const preservedChild = ts.isPropertyAccessExpression(node) || ts.isPropertyAssignment(node)
+        ? node.name
+        : undefined;
     ts.forEachChild(node, (child) => {
-        parts.push(normalizeAst(child, normalizeIdentifiers));
+        parts.push(normalizeAst(child, local, child === preservedChild));
     });
     return `${node.kind}(${parts.join(',')})`;
 }
@@ -318,25 +387,22 @@ function countStatementsAndLines(body: ts.Block, sourceFile: ts.SourceFile): {
     };
 }
 
-function extractTopLevelHelpers(sourceFile: ts.SourceFile): {
-    name: string;
-    line: number;
-    paramsCount: number;
-    body: ts.Block;
-}[] {
-    const helpers: {
-        name: string;
-        line: number;
-        paramsCount: number;
-        body: ts.Block;
-    }[] = [];
+function hasAsyncModifier(node: ts.Node): boolean {
+    return ts.canHaveModifiers(node) && (
+        ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword) ?? false
+    );
+}
+
+function extractTopLevelHelpers(sourceFile: ts.SourceFile): TopLevelHelper[] {
+    const helpers: TopLevelHelper[] = [];
 
     for (const stmt of sourceFile.statements) {
         if (ts.isFunctionDeclaration(stmt) && stmt.body !== undefined) {
             helpers.push({
                 name: stmt.name?.text ?? '<anonymous>',
                 line: getLine(sourceFile, stmt),
-                paramsCount: stmt.parameters.length,
+                isAsync: hasAsyncModifier(stmt),
+                params: stmt.parameters,
                 body: stmt.body,
             });
             continue;
@@ -353,7 +419,8 @@ function extractTopLevelHelpers(sourceFile: ts.SourceFile): {
                 helpers.push({
                     name: decl.name.getText(sourceFile),
                     line: getLine(sourceFile, decl),
-                    paramsCount: init.parameters.length,
+                    isAsync: hasAsyncModifier(init),
+                    params: init.parameters,
                     body: init.body,
                 });
             }
@@ -388,7 +455,7 @@ function getLiteralLoopLength(node: ts.ForOfStatement | ts.ForStatement): number
         return undefined;
     }
     const cond = unwrapExpression(node.condition);
-    if (!ts.isBinaryExpression(cond)) {
+    if (!ts.isBinaryExpression(cond) || !LOOP_CONDITION_OPERATORS.has(cond.operatorToken.kind)) {
         return undefined;
     }
     const right = unwrapExpression(cond.right);
@@ -428,15 +495,53 @@ function reportSiblingDuplicates(
     }
 }
 
+function recordTestCall(
+    fqParts: string[],
+    relFile: string,
+    line: number,
+    callback: ts.ArrowFunction | ts.FunctionExpression,
+    seenTests: Map<string, FileLocation>,
+    siblings: SiblingTest[],
+    violations: SuiteViolation[],
+): void {
+    const fqKey = JSON.stringify(fqParts);
+    const existing = seenTests.get(fqKey);
+    if (existing !== undefined) {
+        violations.push({
+            file: relFile,
+            line,
+            code: 'MXL026',
+            message: `duplicate test name "${fqParts.join(' > ')}" (first defined at ${existing.file}:${existing.line}).`,
+        });
+    } else {
+        seenTests.set(fqKey, {
+            file: relFile,
+            line,
+        });
+    }
+
+    if (!ts.isBlock(callback.body) || callback.body.statements.length > 0) {
+        let fingerprintNode: ts.Node = callback.body;
+        if (ts.isBlock(callback.body) && callback.body.statements.length === 1) {
+            const only = callback.body.statements[0];
+            if (only !== undefined && ts.isExpressionStatement(only)) {
+                fingerprintNode = only.expression;
+            }
+        }
+        const prefix = hasAsyncModifier(callback) ? 'async' : 'sync';
+        siblings.push({
+            line,
+            fingerprint: `${prefix}:${normalizeAst(fingerprintNode)}`,
+        });
+    }
+}
+
 function inspectScopeStatements(
     statements: readonly ts.Statement[],
     sourceFile: ts.SourceFile,
     relFile: string,
     describeStack: string[],
-    seenTests: Map<string, {
-        file: string;
-        line: number;
-    }>,
+    seenTests: Map<string, FileLocation>,
     violations: SuiteViolation[],
 ): void {
     const siblings: SiblingTest[] = [];
@@ -456,58 +561,16 @@ function inspectScopeStatements(
             continue;
         }
 
-        if (DESCRIBE_CALL_NAMES.has(callName) && ts.isBlock(callback.body)) {
-            inspectScopeStatements(
-                callback.body.statements,
-                sourceFile,
-                relFile,
-                [
-                    ...describeStack,
-                    title,
-                ],
-                seenTests,
-                violations,
-            );
-            continue;
-        }
-
-        if (!TEST_CALL_NAMES.has(callName)) {
-            continue;
-        }
-
         const fqParts = [
             ...describeStack,
             title,
         ];
-        const fqKey = JSON.stringify(fqParts);
-        const line = getLine(sourceFile, expr);
-        const existing = seenTests.get(fqKey);
-        if (existing !== undefined) {
-            violations.push({
-                file: relFile,
-                line,
-                code: 'MXL026',
-                message: `duplicate test name "${fqParts.join(' > ')}" (first defined at ${existing.file}:${existing.line}).`,
-            });
-        } else {
-            seenTests.set(fqKey, {
-                file: relFile,
-                line,
-            });
+        if (DESCRIBE_CALL_NAMES.has(callName) && ts.isBlock(callback.body)) {
+            inspectScopeStatements(callback.body.statements, sourceFile, relFile, fqParts, seenTests, violations);
+            continue;
         }
-
-        if (!ts.isBlock(callback.body) || callback.body.statements.length > 0) {
-            let fingerprintNode: ts.Node = callback.body;
-            if (ts.isBlock(callback.body) && callback.body.statements.length === 1) {
-                const only = callback.body.statements[0];
-                if (only !== undefined && ts.isExpressionStatement(only)) {
-                    fingerprintNode = only.expression;
-                }
-            }
-            siblings.push({
-                line,
-                fingerprint: normalizeAst(fingerprintNode, false),
-            });
+        if (TEST_CALL_NAMES.has(callName)) {
+            recordTestCall(fqParts, relFile, getLine(sourceFile, expr), callback, seenTests, siblings, violations);
         }
     }
 
@@ -539,16 +602,43 @@ function inspectFileNodes(
     visit(sourceFile);
 }
 
+function readContainedFile(filePath: string, rootReal: string): string | undefined {
+    try {
+        fs.lstatSync(filePath);
+    } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return undefined;
+        }
+        throw new ConfigError(`failed to inspect "${path.basename(filePath)}".`);
+    }
+    let realPath: string;
+    try {
+        realPath = fs.realpathSync(filePath);
+    } catch {
+        throw new ConfigError(`"${path.basename(filePath)}" contains a broken symlink.`);
+    }
+    if (isEscapingRelative(path.relative(rootReal, realPath))) {
+        throw new ConfigError(`"${path.basename(filePath)}" resolves outside the project directory via symlink.`);
+    }
+    if (!fs.statSync(realPath).isFile()) {
+        throw new ConfigError(`"${path.basename(filePath)}" must be a regular file.`);
+    }
+    return fs.readFileSync(realPath, 'utf8');
+}
+
 function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void {
-    const lockPath = path.join(rootReal, 'package-lock.json');
-    const pkgPath = path.join(rootReal, 'package.json');
-    if (!fs.existsSync(lockPath) || !fs.existsSync(pkgPath)) {
+    const lockRaw = readContainedFile(path.join(rootReal, 'package-lock.json'), rootReal);
+    if (lockRaw === undefined) {
+        return;
+    }
+    const pkgRaw = readContainedFile(path.join(rootReal, 'package.json'), rootReal);
+    if (pkgRaw === undefined) {
         return;
     }
 
     let pkg: unknown;
     try {
-        pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        pkg = JSON.parse(pkgRaw);
     } catch {
         return;
     }
@@ -559,7 +649,7 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
 
     let lock: unknown;
     try {
-        lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        lock = JSON.parse(lockRaw);
     } catch {
         violations.push({
             file: 'package-lock.json',
@@ -589,8 +679,11 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
     }
 
     const packages = lock.packages;
-    if (isPlainObject(packages) && isPlainObject(packages['']) && 'version' in packages['']) {
-        const rootVersion = packages[''].version;
+    const rootPkg = isPlainObject(packages) ? packages[''] : undefined;
+    const requiresRootPkg = typeof lock.lockfileVersion === 'number' && lock.lockfileVersion >= 2;
+    const hasRootVersion = isPlainObject(rootPkg) && 'version' in rootPkg;
+    if (requiresRootPkg || hasRootVersion) {
+        const rootVersion = isPlainObject(rootPkg) ? rootPkg.version : undefined;
         if (rootVersion !== pkgVersion) {
             violations.push({
                 file: 'package-lock.json',
@@ -617,15 +710,12 @@ export function runSuiteChecks(
 ): SuiteViolation[] {
     const rootReal = fs.realpathSync(cwd);
     const violations: SuiteViolation[] = [];
-    const seenTests = new Map<string, {
-        file: string;
-        line: number;
-    }>();
+    const seenTests = new Map<string, FileLocation>();
     const seenHelpers = new Map<string, HelperRecord>();
 
     const testFiles = collectTestFiles(config, rootReal, lintedFiles);
     for (const filePath of testFiles) {
-        const relFile = toPosixRelative(rootReal, filePath);
+        const relFile = path.relative(rootReal, filePath).split(path.sep).join('/');
         const content = fs.readFileSync(filePath, 'utf8');
         const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
         const sourceFile = ts.createSourceFile(
@@ -644,7 +734,9 @@ export function runSuiteChecks(
             if (counts.statements < MIN_HELPER_STATEMENTS && counts.nonBlankLines < MIN_HELPER_LINES) {
                 continue;
             }
-            const fingerprint = `${helper.paramsCount}:${normalizeAst(helper.body, true)}`;
+            const localCtx = buildLocalContext(helper);
+            const prefix = helper.isAsync ? 'async' : 'sync';
+            const fingerprint = `${prefix}:${helper.params.length}:${normalizeAst(helper.body, localCtx)}`;
             const existing = seenHelpers.get(fingerprint);
             if (existing === undefined) {
                 seenHelpers.set(fingerprint, {

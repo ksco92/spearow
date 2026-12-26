@@ -2,6 +2,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import {
+    ConfigError,
+} from '../src/config';
+import {
     runLint,
 } from '../src/lint';
 import {
@@ -9,6 +12,7 @@ import {
 } from '../src/suite';
 import {
     cleanupTempDirs,
+    createTempDir,
     createTempProject,
     makeConfig,
     withCapturedStdio,
@@ -29,6 +33,7 @@ describe('MXL024 vacuous assertions', () => {
         'expect(x).toBe(x);',
         'expect(x).toEqual(x);',
         'expect(a.b.c).toStrictEqual(a.b.c);',
+        'expect(a?.b).toBe(a?.b);',
         'expect(this.count).toBe(this.count);',
         'expect(-1).toBe(-1);',
         'expect(1n).toBe(1n);',
@@ -50,6 +55,7 @@ describe('MXL024 vacuous assertions', () => {
     it.each([
         'expect(true).toBe(false);',
         'expect(x).toBe(y);',
+        'expect(a?.b).toBe(a.b);',
         'expect(fn()).toBe(fn());',
         'expect(x).not.toBe(x);',
         'expect(a + 1).toBe(a + 1);',
@@ -96,6 +102,27 @@ describe('MXL026 duplicate test names', () => {
         });
     });
 
+    it.each([
+        'it.failing',
+        'test.failing',
+        'it.concurrent.only',
+        'it.concurrent.skip',
+        'test.concurrent.only',
+        'test.concurrent.skip',
+    ])('flags duplicate names declared with %s', (variant) => {
+        const cwd = createFixture({
+            'test/a.test.ts': [
+                "it('dup', () => { expect(1 + 1).toBe(2); });",
+                `${variant}('dup', () => { expect(2 + 2).toBe(4); });`,
+            ].join('\n'),
+        });
+
+        const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL026');
+
+        expect(violations).toHaveLength(1);
+        expect(violations[0]?.line).toBe(2);
+    });
+
     it('allows identical leaf titles under different describe stacks', () => {
         const cwd = createFixture({
             'test/a.test.ts': [
@@ -115,7 +142,7 @@ describe('MXL027 duplicate test helpers', () => {
         '    const b = 2;',
         "    const c = 'x';",
         '    const d = a + b;',
-        '    return `${name}-${c}-${d}`;',
+        '    return `${name}-${c}-${d}-${/ok/.test(c)}`;',
         '}',
     ].join('\n');
 
@@ -125,14 +152,14 @@ describe('MXL027 duplicate test helpers', () => {
         '    const q = 20;',
         "    const r = 'y';",
         '    const s = p + q;',
-        '    return `${sku}-${r}-${s}`;',
+        '    return `${sku}-${r}-${s}-${/done/.test(r)}`;',
         '};',
     ].join('\n');
 
     it('flags >= 5 statement normalized helpers duplicated across two files', () => {
         const cwd = createFixture({
-            'test/a.test.ts': `${fiveStmtA}\nit('a', () => { expect(buildUser('u')).toBe('u-x-3'); });\n`,
-            'test/b.test.ts': `${fiveStmtB}\nit('b', () => { expect(makeOrder('o')).toBe('o-y-30'); });\n`,
+            'test/a.test.ts': `${fiveStmtA}\nit('a', () => { expect(buildUser('u')).toBe('u-x-3-false'); });\n`,
+            'test/b.test.ts': `${fiveStmtB}\nit('b', () => { expect(makeOrder('o')).toBe('o-y-30-false'); });\n`,
         });
 
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
@@ -172,12 +199,50 @@ describe('MXL027 duplicate test helpers', () => {
         expect(violations[0]?.file).toBe('test/b.test.ts');
     });
 
-    it('ignores same-file duplicates, small helpers, and helpers with different operators', () => {
+    it('ignores same-file duplicates, small helpers, different operators, distinct APIs, async mismatch, and object keys', () => {
         const diffOp = fiveStmtB.replace('p + q', 'p - q');
-        const small = 'function tiny(x: number) { return /abc/.test(String(x)); }\nlet uninit;\n';
+        const diffVarUse = fiveStmtB.replace('p + q', 'p + p');
+        const asyncB = `async function asyncUser(name: string) {\n${fiveStmtA.split('\n').slice(1).join('\n')}`;
+        const apiHelper = (name: string, obj: string, method: string): string => [
+            `function ${name}(arg: string) {`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    const d = ${obj}.${method}(arg, c);`,
+            '    return d;',
+            '}',
+        ].join('\n');
+        const keyObj = (name: string, key: string): string => [
+            `function ${name}() {`,
+            '    return {',
+            `        ${key}: 1,`,
+            '        b: 2,',
+            '        c: 3,',
+            '        d: 4,',
+            '        e: 5,',
+            '        f: 6,',
+            '        g: 7,',
+            '        h: 8,',
+            '    };',
+            '}',
+        ].join('\n');
+        const small = 'function tiny(x: number) { return x + 1; }\nlet uninit;\n';
         const cwd = createFixture({
-            'test/a.test.ts': `${fiveStmtA}\n${fiveStmtB}\n${small}`,
-            'test/b.test.ts': `${diffOp}\n${small}`,
+            'test/a.test.ts': [
+                fiveStmtA,
+                fiveStmtB,
+                apiHelper('startSrv', 'http', 'createServer'),
+                keyObj('objA', 'foo'),
+                small,
+            ].join('\n'),
+            'test/b.test.ts': [
+                diffOp,
+                diffVarUse,
+                asyncB,
+                apiHelper('openFile', 'fs', 'openSync'),
+                keyObj('objB', 'bar'),
+                small,
+            ].join('\n'),
         });
 
         expect(runSuiteChecks(makeConfig(), cwd)).toEqual([]);
@@ -209,7 +274,7 @@ describe('MXL028 parametrize candidates', () => {
         });
     });
 
-    it('ignores loops with fewer than two items, non-array conditions, or no expect()', () => {
+    it('ignores loops with fewer than two items, non-loop operators, non-array conditions, or no expect()', () => {
         const cwd = createFixture({
             'test/a.test.ts': [
                 'const dynamicName = "dyn";',
@@ -223,6 +288,7 @@ describe('MXL028 parametrize candidates', () => {
                 '    for (const v of [1, 2]) { console.info(v); }',
                 '    for (;;) { break; }',
                 '    for (let i = 0; i; i++) { expect(i).toBe(0); }',
+                "    for (let i = 0; i === ['a', 'b'].length; i++) { expect(i).toBe(0); }",
                 '    for (let i = 0; i < 3; i++) { expect(i).toBeLessThan(3); }',
                 '    for (let i = 0; i < items.size; i++) { expect(i).toBeLessThan(3); }',
                 '});',
@@ -256,12 +322,13 @@ describe('MXL028 parametrize candidates', () => {
         expect(violations[1]?.line).toBe(1);
     });
 
-    it('ignores < 3 identical siblings, different callees, split scopes, and empty bodies', () => {
+    it('ignores < 3 identical siblings, async/sync mix, different callees, split scopes, and empty bodies', () => {
         const cwd = createFixture({
             'test/a.test.ts': [
                 "describe('one', () => {",
                 "    it('a', () => { expect(f(1)).toBe(1); });",
                 "    it('b', () => { expect(f(2)).toBe(2); });",
+                "    it('asyncC', async () => { expect(f(3)).toBe(3); });",
                 "    it('c', () => { expect(g(3)).toBe(3); });",
                 "    it('d', () => { expect(h(4)).toBe(4); });",
                 "    it('empty1', () => {});",
@@ -279,6 +346,10 @@ describe('MXL028 parametrize candidates', () => {
 });
 
 describe('MXL029 lockfile version sync', () => {
+    const noTests = makeConfig({
+        testPaths: [],
+    });
+
     it('flags mismatched top-level version and packages[""].version', () => {
         const cwd = createTempProject(
             {
@@ -301,14 +372,72 @@ describe('MXL029 lockfile version sync', () => {
             'max-lint-lock-',
         );
 
-        const violations = runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), cwd);
+        const violations = runSuiteChecks(noTests, cwd);
 
         expect(violations).toHaveLength(2);
         expect(violations[0]?.code).toBe('MXL029');
         expect(violations[0]?.file).toBe('package-lock.json');
         expect(violations[1]?.code).toBe('MXL029');
+    });
+
+    it.each([
+        [
+            'omitted packages',
+            {
+                name: 'demo',
+                version: '1.2.3',
+                lockfileVersion: 3,
+            },
+        ],
+        [
+            'empty packages object',
+            {
+                name: 'demo',
+                version: '1.2.3',
+                lockfileVersion: 2,
+                packages: {},
+            },
+        ],
+        [
+            'non-object packages[""]',
+            {
+                name: 'demo',
+                version: '1.2.3',
+                lockfileVersion: 3,
+                packages: {
+                    '': 'invalid',
+                },
+            },
+        ],
+        [
+            'missing packages[""].version',
+            {
+                name: 'demo',
+                version: '1.2.3',
+                lockfileVersion: 3,
+                packages: {
+                    '': {
+                        name: 'demo',
+                    },
+                },
+            },
+        ],
+    ])('flags lockfile v2/v3 with %s', (_label, lockContent) => {
+        const cwd = createTempProject(
+            {
+                name: 'demo',
+                version: '1.2.3',
+            },
+            {
+                'package-lock.json': JSON.stringify(lockContent),
+            },
+            'max-lint-lock-',
+        );
+
+        const violations = runSuiteChecks(noTests, cwd);
+        expect(violations).toHaveLength(1);
+        expect(violations[0]?.code).toBe('MXL029');
+        expect(violations[0]?.message).toContain('packages[""].version');
     });
 
     it('flags invalid JSON and non-object root in package-lock.json', () => {
@@ -322,9 +451,7 @@ describe('MXL029 lockfile version sync', () => {
             },
             'max-lint-lock-',
         );
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), badJson)[0]?.message).toContain('not valid JSON');
+        expect(runSuiteChecks(noTests, badJson)[0]?.message).toContain('not valid JSON');
 
         const nonObj = createTempProject(
             {
@@ -336,12 +463,37 @@ describe('MXL029 lockfile version sync', () => {
             },
             'max-lint-lock-',
         );
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), nonObj)[0]?.message).toContain('must be a JSON object');
+        expect(runSuiteChecks(noTests, nonObj)[0]?.message).toContain('must be a JSON object');
     });
 
-    it('passes when versions match, lockfile is absent, or packages[""] is absent', () => {
+    it('rejects escaping, broken, or directory package-lock.json symlinks without reading targets', () => {
+        const outside = createTempDir('max-lint-lock-ext-');
+        fs.writeFileSync(path.join(outside, 'secret.json'), '{"version":"9.9.9"}', 'utf8');
+
+        const escaping = createTempProject({
+            name: 'demo',
+            version: '1.0.0',
+        }, {}, 'max-lint-lock-');
+        fs.symlinkSync(path.join(outside, 'secret.json'), path.join(escaping, 'package-lock.json'));
+        expect(() => runSuiteChecks(noTests, escaping)).toThrow(ConfigError);
+        expect(() => runSuiteChecks(noTests, escaping)).toThrow(/resolves outside/);
+
+        const broken = createTempProject({
+            name: 'demo',
+            version: '1.0.0',
+        }, {}, 'max-lint-lock-');
+        fs.symlinkSync(path.join(outside, 'missing.json'), path.join(broken, 'package-lock.json'));
+        expect(() => runSuiteChecks(noTests, broken)).toThrow(/broken symlink/);
+
+        const asDir = createTempProject({
+            name: 'demo',
+            version: '1.0.0',
+        }, {}, 'max-lint-lock-');
+        fs.mkdirSync(path.join(asDir, 'package-lock.json'));
+        expect(() => runSuiteChecks(noTests, asDir)).toThrow(/regular file/);
+    });
+
+    it('passes when versions match, lockfile is absent, package.json is absent, or lockfileVersion 1 omits packages[""]', () => {
         const matching = createTempProject(
             {
                 name: 'demo',
@@ -384,6 +536,13 @@ describe('MXL029 lockfile version sync', () => {
             {},
             'max-lint-lock-',
         );
+        const noPkg = createTempProject(
+            undefined,
+            {
+                'package-lock.json': '{ bad',
+            },
+            'max-lint-lock-',
+        );
         const noPkgVersion = createTempProject(
             {
                 name: 'demo',
@@ -401,21 +560,12 @@ describe('MXL029 lockfile version sync', () => {
             'max-lint-lock-',
         );
 
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), matching)).toEqual([]);
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), v1)).toEqual([]);
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), noLock)).toEqual([]);
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), noPkgVersion)).toEqual([]);
-        expect(runSuiteChecks(makeConfig({
-            testPaths: [],
-        }), badPkgJson)).toEqual([]);
+        expect(runSuiteChecks(noTests, matching)).toEqual([]);
+        expect(runSuiteChecks(noTests, v1)).toEqual([]);
+        expect(runSuiteChecks(noTests, noLock)).toEqual([]);
+        expect(runSuiteChecks(noTests, noPkg)).toEqual([]);
+        expect(runSuiteChecks(noTests, noPkgVersion)).toEqual([]);
+        expect(runSuiteChecks(noTests, badPkgJson)).toEqual([]);
     });
 });
 
@@ -462,18 +612,25 @@ describe('runLint integration with suite checks', () => {
         expect(stdout).toContain('test/bad.test.ts:2:1: MXL024');
         expect(stdout).not.toContain('skip.test.ts');
 
-        fs.writeFileSync(path.join(cwd, 'src', 'index.ts'), '/** Type error. */\nexport const one: number = \'oops\';\n', 'utf8');
+        fs.writeFileSync(path.join(cwd, 'src', 'index.ts'), "/** Type error. */\nexport const one: number = 'oops';\n", 'utf8');
         const tscFail = await withCapturedStdio(() => runLint(cfg, cwd, true));
         expect(tscFail.result).toBe(1);
         expect(tscFail.stdout).not.toContain('MXL024');
     });
 
-    it('supports explicit test file entries and skips non-test files and ignored directories', () => {
+    it('supports explicit test files, skips broken/escaping symlinks, and traverses in-root directory symlinks', () => {
+        const outside = createTempDir('max-lint-suite-ext-');
+        fs.writeFileSync(path.join(outside, 'ext.test.ts'), "it('ext', () => { expect(true).toBe(true); });\n", 'utf8');
+
         const cwd = createFixture({
             'test/custom-spec.ts': "it('dup', () => { expect(true).toBe(true); });\n",
             'test/node_modules/ignored.test.ts': "it('skip', () => { expect(true).toBe(true); });\n",
             'test/helper.ts': 'export const helper = (): boolean => true;\n',
+            'real-tests/inside.test.ts': "it('inside', () => { expect(false).toBe(false); });\n",
         });
+        fs.symlinkSync(path.join(cwd, 'missing.test.ts'), path.join(cwd, 'test', 'broken.test.ts'));
+        fs.symlinkSync(outside, path.join(cwd, 'escaped-dir'));
+        fs.symlinkSync(path.join(cwd, 'real-tests'), path.join(cwd, 'linked-dir'));
 
         const violations = runSuiteChecks(
             makeConfig({
@@ -481,12 +638,16 @@ describe('runLint integration with suite checks', () => {
                     'test',
                     'test/custom-spec.ts',
                     'test/missing.test.ts',
+                    'escaped-dir',
+                    'linked-dir',
                 ],
             }),
             cwd,
         );
 
-        expect(violations).toHaveLength(1);
-        expect(violations[0]?.file).toBe('test/custom-spec.ts');
+        expect(violations.map((v) => v.file)).toEqual([
+            'real-tests/inside.test.ts',
+            'test/custom-spec.ts',
+        ]);
     });
 });

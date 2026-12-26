@@ -8,6 +8,7 @@ import {
     runTests,
 } from '../src/test-step';
 import {
+    CJS_TSCONFIG,
     cleanupTempDirs,
     createTempDir,
     createTempProject,
@@ -83,6 +84,36 @@ describe('bin/block-network.js blocking', () => {
             'example.com:80',
         ],
         [
+            'net.Socket.connect with hex port string',
+            "new net.Socket().connect('0x50', 'example.com');",
+            'example.com:0x50',
+        ],
+        [
+            'net.Socket.connect with leading whitespace port string',
+            "new net.Socket().connect(' 80', 'example.com');",
+            'example.com: 80',
+        ],
+        [
+            'net.Socket.connect with plus-prefixed port string',
+            "new net.Socket().connect('+80', 'example.com');",
+            'example.com:+80',
+        ],
+        [
+            'net.Socket.connect with float port string',
+            "new net.Socket().connect('80.0', 'example.com');",
+            'example.com:80.0',
+        ],
+        [
+            'net.Socket.connect with scientific notation port string',
+            "new net.Socket().connect('8e1', 'example.com');",
+            'example.com:8e1',
+        ],
+        [
+            'net.Socket.connect with empty string port',
+            "new net.Socket().connect('', 'example.com');",
+            'example.com:',
+        ],
+        [
             'net.connect with options host and port',
             "net.connect({ host: 'example.com', port: 443 });",
             'example.com:443',
@@ -108,9 +139,14 @@ describe('bin/block-network.js blocking', () => {
             'http://example.com/items',
         ],
         [
-            'http.request with options overriding URL hostname',
+            'http.request with options.hostname overriding URL hostname',
             "http.request('http://127.0.0.1/data', { hostname: 'override.example.com' });",
-            'http://127.0.0.1/data',
+            'override.example.com',
+        ],
+        [
+            'http.request with options.hostname overriding options.host',
+            "http.request({ host: '127.0.0.1:80', hostname: 'override.example.com' });",
+            'override.example.com',
         ],
         [
             'http.request with empty options defaults to localhost',
@@ -165,6 +201,23 @@ describe('bin/block-network.js blocking', () => {
         expect(parsed.message).toContain('allowNetworkHosts');
     });
 
+    it('blocks http.request(url, { host }) using URL hostname when 127.0.0.1 is allowlisted', () => {
+        const res = runProbe(
+            "http.request('http://[::1]:8080/', { host: '127.0.0.1' });",
+            JSON.stringify([
+                '127.0.0.1',
+            ]),
+        );
+
+        expect(res.status).toBe(1);
+        const parsed = JSON.parse(res.stderr.trim()) as {
+            name: string;
+            message: string;
+        };
+        expect(parsed.name).toBe('NetworkBlockedError');
+        expect(parsed.message).toContain('http://[::1]:8080/');
+    });
+
     it.each([
         'not-json',
         '"127.0.0.1"',
@@ -190,11 +243,11 @@ describe('bin/block-network.js blocking', () => {
 });
 
 describe('bin/block-network.js allowances', () => {
-    it('allows Unix domain sockets via net.connect path, options.path, and http.request socketPath', () => {
+    it('allows Unix domain sockets via net.connect path, options.path, and http.request socketPath with or without port', () => {
         const dir = createTempDir('max-lint-unix-');
         const sockPath = path.join(dir, 'echo.sock');
         const res = runProbe([
-            'const sockPath = ' + JSON.stringify(sockPath) + ';',
+            `const sockPath = ${JSON.stringify(sockPath)};`,
             'const server = http.createServer((_req, resp) => { resp.end("unix-ok"); });',
             'await new Promise((resolve) => server.listen(sockPath, resolve));',
             'try {',
@@ -208,8 +261,8 @@ describe('bin/block-network.js allowances', () => {
             '        sock.on("connect", () => { sock.end(); resolve("opt-ok"); });',
             '        sock.on("error", reject);',
             '    });',
-            '    const body = await new Promise((resolve, reject) => {',
-            '        const req = http.request({ socketPath: sockPath, path: "/" }, (resp) => {',
+            '    const fetchUnix = (opts) => new Promise((resolve, reject) => {',
+            '        const req = http.request(opts, (resp) => {',
             '            let out = "";',
             '            resp.on("data", (chunk) => { out += chunk; });',
             '            resp.on("end", () => resolve(out));',
@@ -217,7 +270,9 @@ describe('bin/block-network.js allowances', () => {
             '        req.on("error", reject);',
             '        req.end();',
             '    });',
-            '    console.log(JSON.stringify({ raw1, raw2, body }));',
+            '    const body = await fetchUnix({ socketPath: sockPath, path: "/" });',
+            "    const bodyWithPort = await fetchUnix({ socketPath: sockPath, host: '127.0.0.1', port: 80, path: '/' });",
+            '    console.log(JSON.stringify({ raw1, raw2, body, bodyWithPort }));',
             '} finally {',
             '    server.close();',
             '}',
@@ -228,6 +283,7 @@ describe('bin/block-network.js allowances', () => {
             raw1: 'path-ok',
             raw2: 'opt-ok',
             body: 'unix-ok',
+            bodyWithPort: 'unix-ok',
         });
     });
 
@@ -273,17 +329,10 @@ describe('bin/block-network.js allowances', () => {
     });
 
     it('enforces blocking and allowNetworkHosts end-to-end inside runTests', async () => {
-        const cjsTsconfig = JSON.stringify({
-            compilerOptions: {
-                strict: true,
-                target: 'ES2022',
-                module: 'CommonJS',
-            },
-        });
         const cwd = createTempProject(
             undefined,
             {
-                'tsconfig.json': cjsTsconfig,
+                'tsconfig.json': CJS_TSCONFIG,
                 'types/node-http.d.ts': [
                     "declare module 'node:http' {",
                     '    export interface IncomingMessage {}',

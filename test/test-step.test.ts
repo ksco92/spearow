@@ -16,6 +16,7 @@ import {
     runTests,
 } from '../src/test-step';
 import {
+    CJS_TSCONFIG,
     cleanupTempDirs,
     createTempDir,
     createTempProject,
@@ -248,13 +249,7 @@ describe('runTests real-fixture integration', () => {
         'declare function expect(actual: unknown): { toBe(expected: unknown): void };',
     ].join('\n');
 
-    const cjsTsconfig = JSON.stringify({
-        compilerOptions: {
-            strict: true,
-            target: 'ES2022',
-            module: 'CommonJS',
-        },
-    });
+    const cjsTsconfig = CJS_TSCONFIG;
 
     it('returns 0 and writes lcov.info and coverage-summary.json when coverage meets 95%', async () => {
         const cwd = createFixture({

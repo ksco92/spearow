@@ -88,22 +88,21 @@ function parseUrlSafe(raw) {
 
 function checkNetConnect(args) {
     const first = Array.isArray(args[0]) ? args[0][0] : args[0];
-    if (typeof first === 'string' && !/^\d+$/.test(first)) {
+    if (typeof first === 'string' && !(Number(first) >= 0)) {
         return;
     }
+    let host;
+    let port;
     if (first !== null && typeof first === 'object') {
         if (typeof first.path === 'string' && first.path.length > 0) {
             return;
         }
-        const host = first.host || 'localhost';
-        const target = first.port != null ? `${host}:${first.port}` : host;
-        if (!isHostAllowed(stripHostPort(host))) {
-            throw new NetworkBlockedError(target);
-        }
-        return;
+        host = first.host || 'localhost';
+        port = first.port;
+    } else {
+        port = first;
+        host = typeof args[1] === 'string' ? args[1] : 'localhost';
     }
-    const port = first;
-    const host = typeof args[1] === 'string' ? args[1] : 'localhost';
     const target = port != null ? `${host}:${port}` : host;
     if (!isHostAllowed(stripHostPort(host))) {
         throw new NetworkBlockedError(target);
@@ -119,52 +118,57 @@ function resolveRequestTarget(args) {
     if (typeof first === 'string') {
         rawTarget = first;
         url = parseUrlSafe(first);
-        if (args[1] !== null && typeof args[1] === 'object') {
-            options = args[1];
-        }
     } else if (isUrlLike(first)) {
         url = first;
         rawTarget = first.href;
-        if (args[1] !== null && typeof args[1] === 'object') {
-            options = args[1];
-        }
     } else if (first !== null && typeof first === 'object') {
         options = first;
+    }
+    if (rawTarget !== null && args[1] !== null && typeof args[1] === 'object') {
+        options = args[1];
     }
 
     if (
         options !== null &&
         typeof options.socketPath === 'string' &&
         options.socketPath.length > 0 &&
-        rawTarget === null &&
-        options.port == null
+        rawTarget === null
     ) {
         return null;
     }
 
-    let hostname = '';
-    if (options !== null && typeof options.hostname === 'string' && options.hostname.length > 0) {
-        hostname = normalizeHostname(options.hostname);
-    } else if (options !== null && typeof options.host === 'string' && options.host.length > 0) {
-        hostname = stripHostPort(options.host);
-    } else if (url !== null) {
-        hostname = normalizeHostname(url.hostname);
-    } else if (rawTarget === null) {
-        hostname = 'localhost';
-    }
+    const hasOptHostname = options !== null && typeof options.hostname === 'string' && options.hostname.length > 0;
+    const hasOptHost = options !== null && typeof options.host === 'string' && options.host.length > 0;
 
-    let display = hostname;
-    if (rawTarget !== null) {
-        display = rawTarget;
-    } else if (options !== null && options.port != null) {
-        display = `${hostname}:${options.port}`;
-    } else if (options !== null && typeof options.host === 'string' && options.host.length > 0) {
-        display = options.host;
+    if (rawTarget !== null && url === null) {
+        return {
+            hostname: '',
+            display: rawTarget,
+        };
     }
-
+    if (hasOptHostname) {
+        const hostname = normalizeHostname(options.hostname);
+        return {
+            hostname,
+            display: options.port != null ? `${hostname}:${options.port}` : hostname,
+        };
+    }
+    if (url !== null) {
+        return {
+            hostname: normalizeHostname(url.hostname),
+            display: rawTarget,
+        };
+    }
+    if (hasOptHost) {
+        const hostname = stripHostPort(options.host);
+        return {
+            hostname,
+            display: options.port != null ? `${hostname}:${options.port}` : options.host,
+        };
+    }
     return {
-        hostname,
-        display,
+        hostname: 'localhost',
+        display: options !== null && options.port != null ? `localhost:${options.port}` : 'localhost',
     };
 }
 
@@ -175,25 +179,14 @@ function assertRequestAllowed(args) {
     }
 }
 
-function wrapHttpModule(mod) {
-    if (!mod.request[PATCHED]) {
-        const originalRequest = mod.request;
-        const wrappedRequest = function blockedRequest(...args) {
-            assertRequestAllowed(args);
-            return originalRequest.apply(this, args);
-        };
-        wrappedRequest[PATCHED] = true;
-        mod.request = wrappedRequest;
+function patchMethod(target, key, makeWrapper) {
+    const original = target[key];
+    if (typeof original !== 'function' || original[PATCHED]) {
+        return;
     }
-    if (!mod.get[PATCHED]) {
-        const originalGet = mod.get;
-        const wrappedGet = function blockedGet(...args) {
-            assertRequestAllowed(args);
-            return originalGet.apply(this, args);
-        };
-        wrappedGet[PATCHED] = true;
-        mod.get = wrappedGet;
-    }
+    const wrapped = makeWrapper(original);
+    wrapped[PATCHED] = true;
+    target[key] = wrapped;
 }
 
 function resolveFetchTarget(input) {
@@ -210,33 +203,35 @@ function resolveFetchTarget(input) {
 }
 
 function installNetworkBlocker() {
-    if (!net.Socket.prototype.connect[PATCHED]) {
-        const originalConnect = net.Socket.prototype.connect;
-        const wrappedConnect = function blockedConnect(...args) {
-            checkNetConnect(args);
-            return originalConnect.apply(this, args);
-        };
-        wrappedConnect[PATCHED] = true;
-        net.Socket.prototype.connect = wrappedConnect;
+    patchMethod(net.Socket.prototype, 'connect', (original) => function blockedConnect(...args) {
+        checkNetConnect(args);
+        return original.apply(this, args);
+    });
+
+    for (const mod of [
+        http,
+        https,
+    ]) {
+        for (const key of [
+            'request',
+            'get',
+        ]) {
+            patchMethod(mod, key, (original) => function blockedRequest(...args) {
+                assertRequestAllowed(args);
+                return original.apply(this, args);
+            });
+        }
     }
 
-    wrapHttpModule(http);
-    wrapHttpModule(https);
-
-    if (typeof globalThis.fetch === 'function' && !globalThis.fetch[PATCHED]) {
-        const originalFetch = globalThis.fetch;
-        const wrappedFetch = function blockedFetch(input, init) {
-            const target = resolveFetchTarget(input);
-            const url = parseUrlSafe(target);
-            const hostname = url !== null ? normalizeHostname(url.hostname) : '';
-            if (!isHostAllowed(hostname)) {
-                return Promise.reject(new NetworkBlockedError(target));
-            }
-            return originalFetch.call(this, input, init);
-        };
-        wrappedFetch[PATCHED] = true;
-        globalThis.fetch = wrappedFetch;
-    }
+    patchMethod(globalThis, 'fetch', (original) => function blockedFetch(input, init) {
+        const target = resolveFetchTarget(input);
+        const url = parseUrlSafe(target);
+        const hostname = url !== null ? normalizeHostname(url.hostname) : '';
+        if (!isHostAllowed(hostname)) {
+            return Promise.reject(new NetworkBlockedError(target));
+        }
+        return original.call(this, input, init);
+    });
 }
 
 installNetworkBlocker();

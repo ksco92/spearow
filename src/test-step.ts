@@ -83,7 +83,7 @@ function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
 }
 
 /**
- * Build an isolated Jest configuration enforcing max-lint's coverage rules.
+ * Build an isolated Jest configuration enforcing coverage rules and outbound network blocking.
  *
  * @param config - Validated max-lint configuration.
  * @param cwd - Project root directory.

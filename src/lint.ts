@@ -9,6 +9,7 @@ import * as ts from 'typescript';
 import {
     ConfigError,
     type MaxLintConfig,
+    isEscapingRelative,
     validateTsconfig,
 } from './config';
 import {
@@ -40,12 +41,12 @@ function runTypeCheck(cwd: string, tsconfig: string): number {
 }
 
 /**
- * Run ESLint and TypeScript type-checking for the configured project.
+ * Run ESLint, TypeScript type-checking, and read-only suite/lockfile checks for the project.
  *
  * @param config - Loaded max-lint configuration.
  * @param cwd - Project root directory.
  * @param check - When true, report issues without autofixing.
- * @returns Exit code (`0` on success, `1` on lint or type errors).
+ * @returns Exit code (`0` on success, `1` on lint, type, suite, or lockfile errors).
  */
 export async function runLint(
     config: MaxLintConfig,
@@ -80,7 +81,7 @@ export async function runLint(
     for (const result of results) {
         const realPath = fs.realpathSync(result.filePath);
         const rel = path.relative(resolvedCwd, realPath);
-        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        if (isEscapingRelative(rel)) {
             throw new ConfigError(
                 `file "${result.filePath}" resolves outside project root ${resolvedCwd}.`,
             );

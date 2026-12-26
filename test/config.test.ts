@@ -13,6 +13,7 @@ import {
     cleanupTempDirs,
     createTempDir,
     createTempProject,
+    makeConfig,
 } from './helpers';
 
 afterEach(cleanupTempDirs);
@@ -677,42 +678,20 @@ describe('loadConfig', () => {
 });
 
 describe('validateTestConfig', () => {
-    const baseConfig = {
-        paths: [
-            'src',
-        ],
-        testPaths: [
-            'test',
-        ],
-        coverageSource: [
-            'src',
-        ],
-        coverageOmit: [],
-        coverageDir: 'coverage',
-        exclude: [],
-        tsconfig: 'tsconfig.json',
-        preset: 'node' as const,
-        assertFunctions: [],
-        allowNetworkHosts: [],
-        perFileIgnores: {},
-    };
-
     it('passes when both testPaths and coverageSource are non-empty', () => {
-        expect(() => validateTestConfig(baseConfig)).not.toThrow();
+        expect(() => validateTestConfig(makeConfig())).not.toThrow();
     });
 
     it('throws ConfigError when testPaths is empty', () => {
-        expect(() => validateTestConfig({
-            ...baseConfig,
+        expect(() => validateTestConfig(makeConfig({
             testPaths: [],
-        })).toThrow(/testPaths/);
+        }))).toThrow(/testPaths/);
     });
 
     it('throws ConfigError when coverageSource is empty', () => {
-        expect(() => validateTestConfig({
-            ...baseConfig,
+        expect(() => validateTestConfig(makeConfig({
             coverageSource: [],
-        })).toThrow(/coverageSource/);
+        }))).toThrow(/coverageSource/);
     });
 });
 

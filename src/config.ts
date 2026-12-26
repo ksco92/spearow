@@ -61,10 +61,31 @@ const KNOWN_KEYS = new Set<string>([
     'perFileIgnores',
 ]);
 
+/**
+ * Directory names excluded from linting, suite checks, and default ignores.
+ *
+ * @internal
+ */
+export const IGNORED_DIRS: readonly string[] = [
+    'node_modules',
+    'dist',
+    'build',
+    'coverage',
+    'cdk.out',
+    '.cdk.staging',
+];
+
 const KNOWN_KEYS_LIST = Array.from(KNOWN_KEYS).join(', ');
 const TS_NO_INPUTS_CODE = 18003;
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+/**
+ * Check whether a value is a non-null, non-array object.
+ *
+ * @internal
+ * @param value - Value to check.
+ * @returns True when `value` is a plain object record.
+ */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -76,7 +97,14 @@ function isExistingFile(filePath: string): boolean {
     }
 }
 
-function isEscapingRelative(rel: string): boolean {
+/**
+ * Check whether a `path.relative` result escapes its base directory.
+ *
+ * @internal
+ * @param rel - Relative path produced by `path.relative`.
+ * @returns True when `rel` traverses upward or is absolute.
+ */
+export function isEscapingRelative(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
