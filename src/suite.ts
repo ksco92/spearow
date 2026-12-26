@@ -9,6 +9,7 @@ import {
     type MaxLintConfig,
     isEscapingRelative,
     isPlainObject,
+    toPosixRelative,
 } from './config';
 
 /**
@@ -855,7 +856,7 @@ export function runSuiteChecks(
 
     const testFiles = collectTestFiles(config, rootReal, lintedFiles);
     for (const filePath of testFiles) {
-        const relFile = path.relative(rootReal, filePath).split(path.sep).join('/');
+        const relFile = toPosixRelative(rootReal, filePath);
         const content = fs.readFileSync(filePath, 'utf8');
         const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
         const sourceFile = ts.createSourceFile(

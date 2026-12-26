@@ -38,6 +38,7 @@ export interface MaxLintConfig {
     assertFunctions: string[];
     allowNetworkHosts: string[];
     perFileIgnores: Record<string, string[]>;
+    mutateFailUnder: number;
 }
 
 const LOCKED_TSCONFIG_FLAGS = new Set<string>([
@@ -59,6 +60,7 @@ const KNOWN_KEYS = new Set<string>([
     'assertFunctions',
     'allowNetworkHosts',
     'perFileIgnores',
+    'mutateFailUnder',
 ]);
 
 /**
@@ -108,7 +110,26 @@ export function isEscapingRelative(rel: string): boolean {
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
 
-function resolveProjectRoot(cwd: string): string {
+/**
+ * Convert an absolute path to a project-relative POSIX path.
+ *
+ * @internal
+ * @param rootReal - Canonical project root directory.
+ * @param filePath - Path inside `rootReal`.
+ * @returns Forward-slash relative path.
+ */
+export function toPosixRelative(rootReal: string, filePath: string): string {
+    return path.relative(rootReal, filePath).split(path.sep).join('/');
+}
+
+/**
+ * Resolve a project directory to its canonical real path.
+ *
+ * @internal
+ * @param cwd - Project directory path.
+ * @returns Real canonical path of `cwd`.
+ */
+export function resolveProjectRoot(cwd: string): string {
     try {
         return fs.realpathSync(cwd);
     } catch {
@@ -162,12 +183,13 @@ function resolveContainedPath(
     allowRoot: boolean,
 ): string {
     if (
+        rawPath.trim().length === 0 ||
         path.isAbsolute(rawPath) ||
         rawPath.split(/[\\/]/).includes('..') ||
         /^[A-Za-z]:/.test(rawPath)
     ) {
         throw new ConfigError(
-            `"${key}" entry "${rawPath}" must be a relative path inside the project without ".." traversal.`,
+            `"${key}" entry "${rawPath}" must be a non-empty relative path inside the project without ".." traversal.`,
         );
     }
 
@@ -244,6 +266,23 @@ function parsePreset(raw: unknown): Preset {
     throw new ConfigError(`"preset" must be "node" or "react" (got ${JSON.stringify(raw)}).`);
 }
 
+/**
+ * Validate a mutation score threshold between 0 and 100 inclusive.
+ *
+ * @param value - Raw value to validate.
+ * @param fieldName - Config key or CLI option label used in error messages.
+ * @returns Validated finite score threshold in `[0, 100]`.
+ */
+export function validateFailUnder(value: unknown, fieldName: string): number {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100) {
+        const formatted = typeof value === 'number' ? String(value) : JSON.stringify(value);
+        throw new ConfigError(
+            `${fieldName} must be a finite number between 0 and 100 (got ${formatted}).`,
+        );
+    }
+    return value;
+}
+
 function parsePerFileIgnores(raw: unknown): Record<string, string[]> {
     if (raw === undefined) {
         return {};
@@ -280,7 +319,16 @@ function parsePerFileIgnores(raw: unknown): Record<string, string[]> {
     return Object.fromEntries(entries);
 }
 
-function assertContainedPathsExist(
+/**
+ * Verify every path entry stays contained inside `rootReal` and exists on disk.
+ *
+ * @internal
+ * @param rootReal - Canonical project root directory.
+ * @param cwd - User-facing project root directory used in error messages.
+ * @param entries - Relative paths to validate.
+ * @param key - Config key or option label used in error messages.
+ */
+export function assertContainedPathsExist(
     rootReal: string,
     cwd: string,
     entries: string[],
@@ -361,6 +409,9 @@ export function loadConfig(cwd: string): MaxLintConfig {
     const tsconfig = parseOptionalString(rawSection.tsconfig, 'tsconfig', 'tsconfig.json');
     const preset = parsePreset(rawSection.preset);
     const perFileIgnores = parsePerFileIgnores(rawSection.perFileIgnores);
+    const mutateFailUnder = rawSection.mutateFailUnder === undefined
+        ? 100
+        : validateFailUnder(rawSection.mutateFailUnder, '"mutateFailUnder"');
 
     assertContainedPathsExist(rootReal, cwd, paths, 'paths');
     assertContainedPathsExist(rootReal, cwd, testPaths, 'testPaths');
@@ -385,6 +436,7 @@ export function loadConfig(cwd: string): MaxLintConfig {
         assertFunctions,
         allowNetworkHosts,
         perFileIgnores,
+        mutateFailUnder,
     };
 }
 
@@ -466,6 +518,35 @@ function assertNoDisabledLockedFlags(rootReal: string, filePath: string): void {
 }
 
 /**
+ * Parse a resolved tsconfig file and return its command line together with its extends file chain.
+ *
+ * @internal
+ * @param configPath - Canonical real path to the tsconfig file.
+ * @returns Parsed TypeScript command line and unique file paths in the extends chain.
+ */
+export function readTsconfigWithChain(configPath: string): {
+    parsed: ts.ParsedCommandLine;
+    chain: string[];
+} {
+    const configSourceFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
+    const parsed = ts.parseJsonSourceFileConfigFileContent(
+        configSourceFile,
+        ts.sys,
+        path.dirname(configPath),
+        undefined,
+        configPath,
+    );
+    const chain = Array.from(new Set<string>([
+        configPath,
+        ...(configSourceFile.extendedSourceFiles ?? []),
+    ]));
+    return {
+        parsed,
+        chain,
+    };
+}
+
+/**
  * Parse a tsconfig file and verify no locked strictness flag is disabled anywhere in its extends chain.
  *
  * @param cwd - Project root directory.
@@ -480,14 +561,10 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
     }
 
     const configPath = fs.realpathSync(resolvedPath);
-    const configSourceFile = ts.readJsonConfigFile(configPath, ts.sys.readFile);
-    const parsed = ts.parseJsonSourceFileConfigFileContent(
-        configSourceFile,
-        ts.sys,
-        path.dirname(configPath),
-        undefined,
-        configPath,
-    );
+    const {
+        parsed,
+        chain,
+    } = readTsconfigWithChain(configPath);
 
     const errors = parsed.errors.filter((diag) => diag.code !== TS_NO_INPUTS_CODE);
     if (errors.length > 0) {
@@ -496,11 +573,6 @@ export function validateTsconfig(cwd: string, relPath: string): ts.ParsedCommand
             .join('; ');
         throw new ConfigError(`invalid tsconfig "${relPath}": ${messages}`);
     }
-
-    const chain = new Set<string>([
-        configPath,
-        ...(configSourceFile.extendedSourceFiles ?? []),
-    ]);
 
     for (const filePath of chain) {
         assertNoDisabledLockedFlags(rootReal, filePath);

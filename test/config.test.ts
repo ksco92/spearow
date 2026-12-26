@@ -6,6 +6,7 @@ import * as ts from 'typescript';
 import {
     ConfigError,
     loadConfig,
+    validateFailUnder,
     validateTestConfig,
     validateTsconfig,
 } from '../src/config';
@@ -55,6 +56,7 @@ describe('loadConfig', () => {
             assertFunctions: [],
             allowNetworkHosts: [],
             perFileIgnores: {},
+            mutateFailUnder: 100,
         });
     });
 
@@ -94,6 +96,7 @@ describe('loadConfig', () => {
                             'no-console',
                         ],
                     },
+                    mutateFailUnder: 85.5,
                 },
             },
             {
@@ -140,6 +143,7 @@ describe('loadConfig', () => {
                     'no-console',
                 ],
             },
+            mutateFailUnder: 85.5,
         });
     });
 
@@ -674,6 +678,62 @@ describe('loadConfig', () => {
             baseFiles,
         );
         expect(() => loadConfig(blankRule)).toThrow(/must be a non-empty string/);
+    });
+
+    it.each([
+        true,
+        false,
+        '80',
+        null,
+        -0.1,
+        100.1,
+    ])('rejects invalid mutateFailUnder value %j in package.json', (badValue) => {
+        const cwd = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    mutateFailUnder: badValue,
+                },
+            },
+            {
+                'src/index.ts': 'export {};\n',
+                'tsconfig.json': '{}',
+            },
+        );
+        expect(() => loadConfig(cwd)).toThrow(ConfigError);
+        expect(() => loadConfig(cwd)).toThrow(/"mutateFailUnder" must be a finite number between 0 and 100/);
+    });
+});
+
+describe('validateFailUnder', () => {
+    it.each([
+        0,
+        50,
+        99.5,
+        100,
+    ])('accepts valid threshold %p', (score) => {
+        expect(validateFailUnder(score, '"--fail-under"')).toBe(score);
+    });
+
+    it.each([
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        -1,
+        101,
+        true,
+        false,
+        '100',
+        null,
+        undefined,
+        {},
+    ])('rejects invalid threshold %p', (badValue) => {
+        expect(() => validateFailUnder(badValue, '"--fail-under"')).toThrow(ConfigError);
+        expect(() => validateFailUnder(badValue, '"--fail-under"')).toThrow(
+            /"--fail-under" must be a finite number between 0 and 100/,
+        );
     });
 });
 

@@ -5,6 +5,7 @@ import {
     ConfigError,
     type MaxLintConfig,
     loadConfig,
+    validateFailUnder,
     validateTestConfig,
     validateTsconfig,
 } from './config';
@@ -12,15 +13,21 @@ import {
     runLint,
 } from './lint';
 import {
+    type MutateOptions,
+    runMutate,
+    validateMutateTargets,
+} from './mutate';
+import {
     runTests,
 } from './test-step';
 
 /**
- * Runner callbacks invoked by the CLI for lint and test steps.
+ * Runner callbacks invoked by the CLI for lint, test, and mutate steps.
  */
 export interface CliRunners {
     runLint: (config: MaxLintConfig, cwd: string, check: boolean) => Promise<number>;
     runTests: (config: MaxLintConfig, cwd: string) => Promise<number>;
+    runMutate: (config: MaxLintConfig, cwd: string, options: MutateOptions) => Promise<number>;
 }
 
 type ParsedCommand =
@@ -37,6 +44,10 @@ type ParsedCommand =
         check: boolean;
     }
     | {
+        kind: 'mutate';
+        options: MutateOptions;
+    }
+    | {
         kind: 'error';
         message: string;
     };
@@ -48,11 +59,16 @@ const USAGE = [
     '  (default)        Run lint (autofix) followed by tests',
     '  lint             Run ESLint and TypeScript type-checking',
     '  test             Run Jest tests with coverage enforcement',
+    '  mutate           Run mutation testing on TypeScript source files',
     '',
     'Options:',
-    '  --check          Report lint issues without autofixing (valid for default and lint)',
-    '  -V, --version    Print the max-lint version',
-    '  -h, --help       Print this help message',
+    '  --check              Report lint issues without autofixing (valid for default and lint)',
+    '  --diff <ref>         Mutate only changed TS files against a git ref (mutate)',
+    '  --tests <path>       Test file or directory to run (repeatable, mutate)',
+    '  --fail-under <score> Minimum mutation score 0-100 (mutate, overrides mutateFailUnder)',
+    '  --no-cache           Bypass the incremental mutation cache (mutate)',
+    '  -V, --version        Print the max-lint version',
+    '  -h, --help           Print this help message',
     '',
 ].join('\n');
 
@@ -94,9 +110,90 @@ const SINGLE_ARG_COMMANDS: Record<string, ParsedCommand> = {
     test: runCommand(false, true, false),
 };
 
+function parseMutateFlag(
+    flag: string,
+    value: string | undefined,
+    options: MutateOptions,
+): string | undefined {
+    if (flag === '--diff') {
+        if (value === undefined) {
+            return 'option "--diff" requires a git ref value.';
+        }
+        options.diff = value;
+        return undefined;
+    }
+    if (flag === '--tests') {
+        if (value === undefined || value.trim().length === 0 || value.startsWith('-')) {
+            return 'option "--tests" requires a non-empty path value.';
+        }
+        options.tests.push(value);
+        return undefined;
+    }
+    if (value === undefined) {
+        return 'option "--fail-under" requires a numeric score between 0 and 100.';
+    }
+    const trimmed = value.trim();
+    options.failUnder = validateFailUnder(
+        trimmed.length > 0 ? Number(trimmed) : Number.NaN,
+        '"--fail-under"',
+    );
+    return undefined;
+}
+
+function parseMutateArgs(args: string[]): ParsedCommand {
+    const options: MutateOptions = {
+        paths: [],
+        tests: [],
+        noCache: false,
+    };
+
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === '--check') {
+            return {
+                kind: 'error',
+                message: 'option "--check" is not valid with "mutate". Run "max-lint --help" for usage.',
+            };
+        }
+        if (arg === '--no-cache') {
+            options.noCache = true;
+            continue;
+        }
+        if (arg === '--diff' || arg === '--tests' || arg === '--fail-under') {
+            const flagError = parseMutateFlag(arg, args[i + 1], options);
+            if (flagError !== undefined) {
+                return {
+                    kind: 'error',
+                    message: flagError,
+                };
+            }
+            i += 1;
+            continue;
+        }
+        if (arg.startsWith('-')) {
+            return {
+                kind: 'error',
+                message: `unknown option "${arg}" for "mutate". Run "max-lint --help" for usage.`,
+            };
+        }
+        options.paths.push(arg);
+    }
+
+    validateMutateTargets(options.paths, options.diff);
+
+    return {
+        kind: 'mutate',
+        options,
+    };
+}
+
 function parseArgs(argv: string[]): ParsedCommand {
     if (argv.length === 0) {
         return runCommand(true, true, false);
+    }
+
+    if (argv[0] === 'mutate') {
+        return parseMutateArgs(argv.slice(1));
     }
 
     if (argv.length === 1) {
@@ -133,7 +230,7 @@ function parseArgs(argv: string[]): ParsedCommand {
  *
  * @param argv - Command-line arguments excluding node and script path.
  * @param cwd - Working directory containing `package.json`.
- * @param runners - Optional runner overrides for lint and test execution.
+ * @param runners - Optional runner overrides for lint, test, and mutate execution.
  * @returns Process exit code (`0` pass, `1` check failure, `2` usage or config error).
  */
 export async function main(
@@ -141,29 +238,34 @@ export async function main(
     cwd: string = process.cwd(),
     runners: Partial<CliRunners> = {},
 ): Promise<number> {
-    const parsed = parseArgs(argv);
-    if (parsed.kind === 'version') {
-        process.stdout.write(`max-lint ${PACKAGE_VERSION}\n`);
-        return 0;
-    }
-
-    if (parsed.kind === 'help') {
-        process.stdout.write(USAGE);
-        return 0;
-    }
-
-    if (parsed.kind === 'error') {
-        process.stderr.write(`max-lint: ${parsed.message}\n`);
-        return 2;
-    }
-
     const activeRunners: CliRunners = {
         runLint: runners.runLint ?? runLint,
         runTests: runners.runTests ?? runTests,
+        runMutate: runners.runMutate ?? runMutate,
     };
 
     try {
+        const parsed = parseArgs(argv);
+        if (parsed.kind === 'version') {
+            process.stdout.write(`max-lint ${PACKAGE_VERSION}\n`);
+            return 0;
+        }
+
+        if (parsed.kind === 'help') {
+            process.stdout.write(USAGE);
+            return 0;
+        }
+
+        if (parsed.kind === 'error') {
+            process.stderr.write(`max-lint: ${parsed.message}\n`);
+            return 2;
+        }
+
         const config = loadConfig(cwd);
+        if (parsed.kind === 'mutate') {
+            validateTsconfig(cwd, config.tsconfig);
+            return await activeRunners.runMutate(config, cwd, parsed.options);
+        }
         if (parsed.runTests) {
             validateTestConfig(config);
         }
