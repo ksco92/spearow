@@ -357,6 +357,18 @@ describe('MXL027 duplicate test helpers', () => {
             "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['bar' as const]: x };\n    return c;\n}",
         ],
         [
+            'regex literal computed key',
+            '.ts',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String(/foo/)]: c + d };\n    return out;\n}',
+            'function fn(c: number) {\n    const a = 1;\n    const b = 2;\n    const d = a + b;\n    const out = { [String(/bar/)]: c + d };\n    return out;\n}',
+        ],
+        [
+            'import type attribute keyword token',
+            '.ts',
+            "function fn(x: unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val = x as typeof import('./d.json', { with: { type: 'json' } });\n    return [val, c];\n}",
+            "function fn(x: unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val = x as typeof import('./d.json', { assert: { type: 'json' } });\n    return [val, c];\n}",
+        ],
+        [
             'interpolated template computed key head',
             '.ts',
             'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [`foo_${String(x)}`]: c };\n    return out;\n}',
@@ -852,6 +864,9 @@ describe('MXL028 parametrize candidates', () => {
                 "    it('t1', () => { expect({ [`foo_${String(x)}`]: 1 }).toEqual({}); });",
                 "    it('t2', () => { expect({ [`bar_${String(x)}`]: 2 }).toEqual({}); });",
                 "    it('t3', () => { expect({ [`baz_${String(x)}`]: 3 }).toEqual({}); });",
+                "    it('r1', () => { expect({ [String(/foo/)]: 1 }).toEqual({}); });",
+                "    it('r2', () => { expect({ [String(/bar/)]: 2 }).toEqual({}); });",
+                "    it('r3', () => { expect({ [String(/baz/)]: 3 }).toEqual({}); });",
                 "    it('c', () => { expect(g(3)).toBe(3); });",
                 "    it('d', () => { expect(h(4)).toBe(4); });",
                 "    it('empty1', () => {});",

@@ -397,13 +397,13 @@ function normalizeLeafNode(
         return keepLit ? `num:${node.text}` : 'NUM';
     }
     if (ts.isRegularExpressionLiteral(node)) {
-        return 'REG';
+        return keepLit ? `reg:${node.text}` : 'REG';
     }
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
         return keepLit ? (node.kind === ts.SyntaxKind.TrueKeyword ? 'kw:true' : 'kw:false') : 'BOOL';
     }
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
-        return keepLit ? `tpl:${node.kind}:${JSON.stringify(node.text)}` : 'TPL';
+        return keepLit ? `tpl:${JSON.stringify(node.text)}` : 'TPL';
     }
     const signedKey = getSignedNumericKey(node);
     if (signedKey !== undefined) {
@@ -448,6 +448,8 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserve: PreserveMod
         parts.push(`op:${node.operator}`);
     } else if (ts.isImportTypeNode(node) && node.isTypeOf) {
         parts.push('typeof');
+    } else if (ts.isImportAttributes(node)) {
+        parts.push(`tok:${node.token}`);
     }
     const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
