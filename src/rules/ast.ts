@@ -105,15 +105,6 @@ export function collectCodeLines(
     let rangeIndex = 0;
 
     for (const token of tokens) {
-        if ((token.type as string) === 'JSXText') {
-            const parts = token.value.split(/\r?\n/);
-            for (let i = 0; i < parts.length; i += 1) {
-                if (parts[i].trim().length > 0) {
-                    lines.add(token.loc.start.line + i);
-                }
-            }
-            continue;
-        }
         const [
             tokenStart,
             tokenEnd,
@@ -126,6 +117,15 @@ export function collectCodeLines(
             tokenStart >= excludedRanges[rangeIndex][0] &&
             tokenEnd <= excludedRanges[rangeIndex][1]
         ) {
+            continue;
+        }
+        if ((token.type as string) === 'JSXText') {
+            const parts = token.value.split(/\r?\n/);
+            for (let i = 0; i < parts.length; i += 1) {
+                if (parts[i].trim().length > 0) {
+                    lines.add(token.loc.start.line + i);
+                }
+            }
             continue;
         }
         for (let line = token.loc.start.line; line <= token.loc.end.line; line += 1) {

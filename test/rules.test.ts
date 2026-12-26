@@ -289,11 +289,28 @@ describe('max-lint/max-function-lines', () => {
             '    return total + a() + b();',
             '}',
         ].join('\n');
+        const nestedJsxText = [
+            'export function outer(): unknown {',
+            '    let total = 0;',
+            ...makeStatements(53),
+            '    const render = (): unknown => (',
+            '        <div>',
+            '            hello',
+            '            world',
+            '        </div>',
+            '    );',
+            '    return {',
+            '        total,',
+            '        render,',
+            '    };',
+            '}',
+        ].join('\n');
 
         expect(lintRule('max-lint/max-function-lines', exact60)).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', withNested)).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', jsxWithComments, 'src/view.tsx')).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', adjacentNested)).toHaveLength(0);
+        expect(lintRule('max-lint/max-function-lines', nestedJsxText, 'src/view.tsx')).toHaveLength(0);
     });
 });
 
@@ -457,6 +474,7 @@ describe('max-lint/max-jsdoc-prose', () => {
 
         const shadowedExports = [
             'function name(): number { return 1; }',
+            'const fn = (): number => 1;',
             'class Cls {',
             '    public run(): number { return 1; }',
             '}',
@@ -473,7 +491,7 @@ describe('max-lint/max-jsdoc-prose', () => {
             '     * First line.',
             '     * Second line.',
             '     */',
-            '    const inner = (): number => 3;',
+            '    const fn = (): number => 3;',
             '    class Cls {',
             '        /**',
             '         * First line.',
@@ -488,21 +506,27 @@ describe('max-lint/max-jsdoc-prose', () => {
             '         */',
             '        public run(): number { return 5; }',
             '    };',
-            '    return name() + inner() + new Cls().run() + new Expr().run();',
+            '    return name() + fn() + new Cls().run() + new Expr().run();',
             '}',
-            'export { name, Cls, Expr };',
+            'export { name, Cls, Expr, fn };',
         ].join('\n');
-        const shadowedArrow = [
-            'const fn = (): number => 1;',
-            'export function outer(): number {',
-            '    /**',
-            '     * First line.',
-            '     * Second line.',
-            '     */',
-            '    const fn = (): number => 2;',
-            '    return fn();',
+        const nestedJsxHelper = [
+            '/**',
+            ' * Line one.',
+            ' * Line two.',
+            ' * Line three.',
+            ' * Line four.',
+            ' */',
+            'function wrap(): unknown {',
+            '    const render = (): unknown => (',
+            '        <div>',
+            '            hello',
+            '            world',
+            '        </div>',
+            '    );',
+            '    return render();',
             '}',
-            'export { fn };',
+            'export const out = wrap();',
         ].join('\n');
 
         expect(lintRule('max-lint/max-jsdoc-prose', helperTooVerbose)[0].messageId).toBe('longerThanBody');
@@ -515,7 +539,7 @@ describe('max-lint/max-jsdoc-prose', () => {
         expect(lintRule('max-lint/max-jsdoc-prose', separatedHeader)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', secondDeclarator)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', shadowedExports)).toHaveLength(4);
-        expect(lintRule('max-lint/max-jsdoc-prose', shadowedArrow)).toHaveLength(1);
+        expect(lintRule('max-lint/max-jsdoc-prose', nestedJsxHelper, 'src/view.tsx')[0].messageId).toBe('longerThanBody');
     });
 
     it('checks default exports, class arrow fields, and object literal methods/properties', () => {

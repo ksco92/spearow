@@ -331,13 +331,6 @@ const BASE_CONFIG_BY_PRESET: Record<MaxLintConfig['preset'], Linter.Config> = {
     },
 };
 
-const TEST_CONFIG_STATIC: Linter.Config = {
-    files: TEST_FILES,
-    plugins: {
-        jest: jestPlugin as unknown as ESLint.Plugin,
-    },
-};
-
 const TEST_LANGUAGE_OPTIONS_BY_PRESET: Record<MaxLintConfig['preset'], Linter.LanguageOptions> = {
     node: {
         globals: {
@@ -446,7 +439,10 @@ export async function buildEslintConfig(
     }
 
     configs.push({
-        ...TEST_CONFIG_STATIC,
+        files: TEST_FILES,
+        plugins: {
+            jest: jestPlugin as unknown as ESLint.Plugin,
+        },
         languageOptions: TEST_LANGUAGE_OPTIONS_BY_PRESET[config.preset],
         rules: {
             ...TEST_BASE_RULES,
