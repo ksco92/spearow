@@ -18,8 +18,9 @@ import jestPlugin from 'eslint-plugin-jest';
 import reactHooks from 'eslint-plugin-react-hooks';
 import globals from 'globals';
 
-import type {
-    MaxLintConfig,
+import {
+    IGNORED_DIRS,
+    type MaxLintConfig,
 } from './config';
 
 interface EslintReactPlugin extends ESLint.Plugin {
@@ -43,16 +44,11 @@ async function importEsmPlugin<T>(specifier: string): Promise<T> {
 }
 
 const BASE_IGNORES = [
-    'node_modules/**',
-    'cdk.out/**',
-    '.cdk.staging/**',
+    ...IGNORED_DIRS.map((dir) => `${dir}/**`),
     '**/*.d.ts',
     '**/*.js',
     '**/*.mjs',
     '**/*.cjs',
-    'coverage/**',
-    'dist/**',
-    'build/**',
 ];
 
 const BASE_STYLE_RULES: Linter.RulesRecord = {

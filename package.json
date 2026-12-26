@@ -1,6 +1,6 @@
 {
   "name": "max-lint",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "One command that runs ESLint, TypeScript type-checking, and Jest with a single shared configuration.",
   "license": "MIT",
   "author": "Rodrigo Carvajal",
@@ -29,6 +29,7 @@
     "max-lint": "bin/max-lint.js"
   },
   "files": [
+    "bin/block-network.js",
     "bin/import-esm.js",
     "bin/max-lint.js",
     "bin/run-jest.js",

@@ -16,6 +16,7 @@ import {
     runTests,
 } from '../src/test-step';
 import {
+    CJS_TSCONFIG,
     cleanupTempDirs,
     createTempDir,
     createTempProject,
@@ -51,6 +52,9 @@ describe('buildJestConfig', () => {
             testMatch: [
                 '<rootDir>/test/**/*.test.ts',
                 '<rootDir>/test/**/*.test.tsx',
+            ],
+            setupFilesAfterEnv: [
+                path.resolve(__dirname, '..', 'bin', 'block-network.js'),
             ],
             modulePathIgnorePatterns: [
                 '<rootDir>/dist/',
@@ -131,6 +135,9 @@ describe('buildJestConfig', () => {
             '<rootDir>/test/unit/**/*.test.ts',
             '<rootDir>/test/unit/**/*.test.tsx',
             '<rootDir>/test/single.test.ts',
+        ]);
+        expect(jestConfig.setupFilesAfterEnv).toEqual([
+            path.resolve(__dirname, '..', 'bin', 'block-network.js'),
         ]);
         expect(jestConfig.collectCoverageFrom).toEqual([
             'src/**/*.ts',
@@ -242,14 +249,6 @@ describe('runTests real-fixture integration', () => {
         'declare function expect(actual: unknown): { toBe(expected: unknown): void };',
     ].join('\n');
 
-    const cjsTsconfig = JSON.stringify({
-        compilerOptions: {
-            strict: true,
-            target: 'ES2022',
-            module: 'CommonJS',
-        },
-    });
-
     it('returns 0 and writes lcov.info and coverage-summary.json when coverage meets 95%', async () => {
         const cwd = createFixture({
             'package.json': JSON.stringify({
@@ -266,7 +265,7 @@ describe('runTests real-fixture integration', () => {
                     ],
                 },
             }),
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -299,7 +298,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 when global coverage falls below 95%', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': [
                 'export function add(a: number, b: number): number { return a + b; }',
                 'export function sub(a: number, b: number): number { return a - b; }',
@@ -320,7 +319,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 when an unimported source file under coverageSource pulls coverage below 95%', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'src/untested.ts': [
                 'export function unused(value: number): number {',
@@ -346,7 +345,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 0 when invoked with a relative cwd and skips tests outside testPaths', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -366,7 +365,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 when a test assertion fails', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -384,7 +383,7 @@ describe('runTests real-fixture integration', () => {
 
     it('returns 1 and prints zero-statements error when coverageOmit or coverageSource matches no statements', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': 'export function add(a: number, b: number): number { return a + b; }\n',
             'test/math.test.ts': [
                 testHelpers,
@@ -460,7 +459,7 @@ describe('runTests real-fixture integration', () => {
 
     it('runs react preset tests in jsdom with document and window globals', async () => {
         const cwd = createFixture({
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/title.ts': 'export function setTitle(title: string): string { document.title = title; return document.title; }\n',
             'test/title.test.tsx': [
                 testHelpers,
@@ -515,7 +514,7 @@ describe('runTests real-fixture integration', () => {
                 version: '0.0.0',
             }),
             'node_modules/jest/bin/jest.js': 'throw new Error("local jest must not be invoked");\n',
-            'tsconfig.json': cjsTsconfig,
+            'tsconfig.json': CJS_TSCONFIG,
             'src/math.ts': [
                 'export function add(a: number, b: number): number { return a + b; }',
                 'export function sub(a: number, b: number): number { return a - b; }',

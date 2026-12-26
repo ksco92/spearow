@@ -6,6 +6,17 @@ import type {
     MaxLintConfig,
 } from '../src/config';
 
+/**
+ * Minimal CommonJS TypeScript configuration shared by Jest integration fixtures.
+ */
+export const CJS_TSCONFIG: string = JSON.stringify({
+    compilerOptions: {
+        strict: true,
+        target: 'ES2022',
+        module: 'CommonJS',
+    },
+});
+
 const tempDirs: string[] = [];
 
 /**
@@ -94,6 +105,7 @@ export function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfi
         tsconfig: 'tsconfig.json',
         preset: 'node',
         assertFunctions: [],
+        allowNetworkHosts: [],
         perFileIgnores: {},
         ...overrides,
     };
