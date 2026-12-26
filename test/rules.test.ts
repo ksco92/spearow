@@ -84,9 +84,9 @@ function makeStatements(count: number): string[] {
     }, (_, i) => `    total += ${i};`);
 }
 
-function makeLongFunction(statementCount: number, prefix = 'export function longFn(): number'): string {
+function makeLongFunction(statementCount: number): string {
     return [
-        `${prefix} {`,
+        'export function longFn(): number {',
         '    let total = 0;',
         ...makeStatements(statementCount),
         '    return total;',
