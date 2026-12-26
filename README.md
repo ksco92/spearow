@@ -10,7 +10,7 @@
 
 Every tool is pinned to an exact version.
 
-Status (November 2026): max-lint 0.1.x is published on [npm](https://www.npmjs.com/package/max-lint). The `lint` command runs ESLint, TypeScript strict type-checking, suite hygiene checks (`MXL024`, `MXL026`–`MXL028`), and `package-lock.json` sync (`MXL029`); the `test` command runs Jest with outbound network blocking and a 95% coverage floor; and a bare `max-lint` runs both.
+Status (December 2026): max-lint is published on [npm](https://www.npmjs.com/package/max-lint) (0.2.0 adds test network isolation and suite/lockfile checks). The `lint` command runs ESLint, TypeScript strict type-checking, suite hygiene checks (`MXL024`, `MXL026`–`MXL028`), and `package-lock.json` sync (`MXL029`); the `test` command runs Jest with outbound network blocking and a 95% coverage floor; and a bare `max-lint` runs both.
 
 ## Contents
 

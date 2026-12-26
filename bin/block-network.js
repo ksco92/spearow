@@ -172,13 +172,6 @@ function resolveRequestTarget(args) {
     };
 }
 
-function assertRequestAllowed(args) {
-    const resolved = resolveRequestTarget(args);
-    if (resolved !== null && !isHostAllowed(resolved.hostname)) {
-        throw new NetworkBlockedError(resolved.display);
-    }
-}
-
 function patchMethod(target, key, makeWrapper) {
     const original = target[key];
     if (typeof original !== 'function' || original[PATCHED]) {
@@ -217,7 +210,10 @@ function installNetworkBlocker() {
             'get',
         ]) {
             patchMethod(mod, key, (original) => function blockedRequest(...args) {
-                assertRequestAllowed(args);
+                const resolved = resolveRequestTarget(args);
+                if (resolved !== null && !isHostAllowed(resolved.hostname)) {
+                    throw new NetworkBlockedError(resolved.display);
+                }
                 return original.apply(this, args);
             });
         }

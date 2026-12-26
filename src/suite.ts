@@ -34,16 +34,26 @@ const TEST_CALL_NAMES = new Set<string>([
     'it.only',
     'it.skip',
     'it.failing',
+    'it.only.failing',
+    'it.skip.failing',
     'it.concurrent',
     'it.concurrent.only',
     'it.concurrent.skip',
+    'it.concurrent.failing',
+    'it.concurrent.only.failing',
+    'it.concurrent.skip.failing',
     'test',
     'test.only',
     'test.skip',
     'test.failing',
+    'test.only.failing',
+    'test.skip.failing',
     'test.concurrent',
     'test.concurrent.only',
     'test.concurrent.skip',
+    'test.concurrent.failing',
+    'test.concurrent.only.failing',
+    'test.concurrent.skip.failing',
 ]);
 
 const DESCRIBE_CALL_NAMES = new Set<string>([
@@ -76,6 +86,7 @@ interface TopLevelHelper {
     name: string;
     line: number;
     isAsync: boolean;
+    isGenerator: boolean;
     params: ts.NodeArray<ts.ParameterDeclaration>;
     body: ts.Block;
 }
@@ -139,12 +150,7 @@ function collectTestFiles(
                 found.add(real);
             }
         } else if (stat.isDirectory()) {
-            let realDir: string;
-            try {
-                realDir = fs.realpathSync(resolved);
-            } catch {
-                continue;
-            }
+            const realDir = fs.realpathSync(resolved);
             if (!isEscapingRelative(path.relative(rootReal, realDir))) {
                 collectDirTests(realDir, rootReal, found);
             }
@@ -298,13 +304,19 @@ function collectBindingNames(name: ts.BindingName, out: Set<string>): void {
 
 function buildLocalContext(helper: TopLevelHelper): LocalContext {
     const names = new Set<string>();
+    const map = new Map<string, string>();
     for (const param of helper.params) {
-        collectBindingNames(param.name, names);
+        const paramNames = new Set<string>();
+        collectBindingNames(param.name, paramNames);
+        for (const paramName of paramNames) {
+            names.add(paramName);
+            if (!map.has(paramName)) {
+                map.set(paramName, `L${map.size}`);
+            }
+        }
     }
     const visit = (node: ts.Node): void => {
-        if (ts.isVariableDeclaration(node)) {
-            collectBindingNames(node.name, names);
-        } else if (ts.isParameter(node)) {
+        if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
             collectBindingNames(node.name, names);
         }
         ts.forEachChild(node, visit);
@@ -312,7 +324,7 @@ function buildLocalContext(helper: TopLevelHelper): LocalContext {
     visit(helper.body);
     return {
         names,
-        map: new Map<string, string>(),
+        map,
     };
 }
 
@@ -357,9 +369,16 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
         parts.push(`op:${node.operator}`);
     }
-    const preservedChild = ts.isPropertyAccessExpression(node) || ts.isPropertyAssignment(node)
-        ? node.name
-        : undefined;
+    let preservedChild: ts.Node | undefined;
+    if (
+        ts.isPropertyAccessExpression(node) ||
+        ts.isPropertyAssignment(node) ||
+        ts.isShorthandPropertyAssignment(node)
+    ) {
+        preservedChild = node.name;
+    } else if (ts.isBindingElement(node)) {
+        preservedChild = node.propertyName;
+    }
     ts.forEachChild(node, (child) => {
         parts.push(normalizeAst(child, local, child === preservedChild));
     });
@@ -402,6 +421,7 @@ function extractTopLevelHelpers(sourceFile: ts.SourceFile): TopLevelHelper[] {
                 name: stmt.name?.text ?? '<anonymous>',
                 line: getLine(sourceFile, stmt),
                 isAsync: hasAsyncModifier(stmt),
+                isGenerator: stmt.asteriskToken !== undefined,
                 params: stmt.parameters,
                 body: stmt.body,
             });
@@ -420,6 +440,7 @@ function extractTopLevelHelpers(sourceFile: ts.SourceFile): TopLevelHelper[] {
                     name: decl.name.getText(sourceFile),
                     line: getLine(sourceFile, decl),
                     isAsync: hasAsyncModifier(init),
+                    isGenerator: ts.isFunctionExpression(init) && init.asteriskToken !== undefined,
                     params: init.parameters,
                     body: init.body,
                 });
@@ -499,6 +520,7 @@ function recordTestCall(
     fqParts: string[],
     relFile: string,
     line: number,
+    callName: string,
     callback: ts.ArrowFunction | ts.FunctionExpression,
     seenTests: Map<string, FileLocation>,
     siblings: SiblingTest[],
@@ -528,10 +550,11 @@ function recordTestCall(
                 fingerprintNode = only.expression;
             }
         }
-        const prefix = hasAsyncModifier(callback) ? 'async' : 'sync';
+        const asyncPrefix = hasAsyncModifier(callback) ? 'async' : 'sync';
+        const failingPrefix = callName.endsWith('.failing') ? 'failing' : 'normal';
         siblings.push({
             line,
-            fingerprint: `${prefix}:${normalizeAst(fingerprintNode)}`,
+            fingerprint: `${asyncPrefix}:${failingPrefix}:${normalizeAst(fingerprintNode)}`,
         });
     }
 }
@@ -570,7 +593,7 @@ function inspectScopeStatements(
             continue;
         }
         if (TEST_CALL_NAMES.has(callName)) {
-            recordTestCall(fqParts, relFile, getLine(sourceFile, expr), callback, seenTests, siblings, violations);
+            recordTestCall(fqParts, relFile, getLine(sourceFile, expr), callName, callback, seenTests, siblings, violations);
         }
     }
 
@@ -626,6 +649,15 @@ function readContainedFile(filePath: string, rootReal: string): string | undefin
     return fs.readFileSync(realPath, 'utf8');
 }
 
+function pushLockViolation(violations: SuiteViolation[], message: string): void {
+    violations.push({
+        file: 'package-lock.json',
+        line: 1,
+        code: 'MXL029',
+        message,
+    });
+}
+
 function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void {
     const lockRaw = readContainedFile(path.join(rootReal, 'package-lock.json'), rootReal);
     if (lockRaw === undefined) {
@@ -651,31 +683,19 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
     try {
         lock = JSON.parse(lockRaw);
     } catch {
-        violations.push({
-            file: 'package-lock.json',
-            line: 1,
-            code: 'MXL029',
-            message: 'package-lock.json is not valid JSON.',
-        });
+        pushLockViolation(violations, 'package-lock.json is not valid JSON.');
         return;
     }
     if (!isPlainObject(lock)) {
-        violations.push({
-            file: 'package-lock.json',
-            line: 1,
-            code: 'MXL029',
-            message: 'package-lock.json root must be a JSON object.',
-        });
+        pushLockViolation(violations, 'package-lock.json root must be a JSON object.');
         return;
     }
 
     if (lock.version !== pkgVersion) {
-        violations.push({
-            file: 'package-lock.json',
-            line: 1,
-            code: 'MXL029',
-            message: `package-lock.json "version" (${JSON.stringify(lock.version)}) does not match package.json "version" (${JSON.stringify(pkgVersion)}).`,
-        });
+        pushLockViolation(
+            violations,
+            `package-lock.json "version" (${JSON.stringify(lock.version)}) does not match package.json "version" (${JSON.stringify(pkgVersion)}).`,
+        );
     }
 
     const packages = lock.packages;
@@ -685,12 +705,10 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
     if (requiresRootPkg || hasRootVersion) {
         const rootVersion = isPlainObject(rootPkg) ? rootPkg.version : undefined;
         if (rootVersion !== pkgVersion) {
-            violations.push({
-                file: 'package-lock.json',
-                line: 1,
-                code: 'MXL029',
-                message: `package-lock.json packages[""].version (${JSON.stringify(rootVersion)}) does not match package.json "version" (${JSON.stringify(pkgVersion)}).`,
-            });
+            pushLockViolation(
+                violations,
+                `package-lock.json packages[""].version (${JSON.stringify(rootVersion)}) does not match package.json "version" (${JSON.stringify(pkgVersion)}).`,
+            );
         }
     }
 }
@@ -735,7 +753,7 @@ export function runSuiteChecks(
                 continue;
             }
             const localCtx = buildLocalContext(helper);
-            const prefix = helper.isAsync ? 'async' : 'sync';
+            const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
             const fingerprint = `${prefix}:${helper.params.length}:${normalizeAst(helper.body, localCtx)}`;
             const existing = seenHelpers.get(fingerprint);
             if (existing === undefined) {

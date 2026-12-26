@@ -104,7 +104,17 @@ describe('MXL026 duplicate test names', () => {
 
     it.each([
         'it.failing',
+        'it.only.failing',
+        'it.skip.failing',
+        'it.concurrent.failing',
+        'it.concurrent.only.failing',
+        'it.concurrent.skip.failing',
         'test.failing',
+        'test.only.failing',
+        'test.skip.failing',
+        'test.concurrent.failing',
+        'test.concurrent.only.failing',
+        'test.concurrent.skip.failing',
         'it.concurrent.only',
         'it.concurrent.skip',
         'test.concurrent.only',
@@ -197,6 +207,93 @@ describe('MXL027 duplicate test helpers', () => {
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
         expect(violations).toHaveLength(1);
         expect(violations[0]?.file).toBe('test/b.test.ts');
+    });
+
+    it('flags helpers with destructured object/array bindings and nested callback params', () => {
+        const destructured = (name: string, a: string, b: string, c: string): string => [
+            `function ${name}(input: { first: number; second: number }, list: number[]) {`,
+            `    const { first: ${a}, second: ${b} } = input;`,
+            `    const [${c}, , tail] = list;`,
+            '    const items = list.map((item) => item + tail);',
+            '    const total = items.length;',
+            `    return ${a} + ${b} + ${c} + total;`,
+            '}',
+        ].join('\n');
+        const cwd = createFixture({
+            'test/a.test.ts': `${destructured('alpha', 'x', 'y', 'z')}\n`,
+            'test/b.test.ts': `${destructured('beta', 'p', 'q', 'r')}\n`,
+        });
+
+        const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
+        expect(violations).toHaveLength(1);
+        expect(violations[0]?.file).toBe('test/b.test.ts');
+    });
+
+    it('ignores swapped params, shorthand keys, binding property names, and generator mismatch', () => {
+        const subAB = [
+            'function subAB(a: number, b: number) {',
+            '    const x = 1;',
+            '    const y = 2;',
+            '    const z = x + y;',
+            '    return (a - b) + z;',
+            '}',
+        ].join('\n');
+        const subBA = [
+            'function subBA(a: number, b: number) {',
+            '    const x = 1;',
+            '    const y = 2;',
+            '    const z = x + y;',
+            '    return (b - a) + z;',
+            '}',
+        ].join('\n');
+        const shorthandHelper = (name: string, prop: string): string => [
+            `function ${name}(${prop}: number) {`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    const out = { ${prop} };`,
+            '    return out.value + c;',
+            '}',
+        ].join('\n');
+        const bindingHelper = (name: string, prop: string): string => [
+            `function ${name}(obj: Record<string, number>) {`,
+            `    const { ${prop}: v } = obj;`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            '    return v + c;',
+            '}',
+        ].join('\n');
+        const syncPlain = [
+            'function genCheck() {',
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            '    const d = c + 3;',
+            '    return d;',
+            '}',
+        ].join('\n');
+        const syncGen = syncPlain.replace('function genCheck', 'function* genCheck');
+        const asyncPlain = `async ${syncPlain.replace('genCheck', 'asyncGenCheck')}`;
+        const asyncGenExpr = `const asyncGenCheckB = async function* () {\n${syncPlain.split('\n').slice(1).join('\n')};`;
+        const cwd = createFixture({
+            'test/a.test.ts': [
+                subAB,
+                shorthandHelper('shortA', 'foo'),
+                bindingHelper('bindA', 'foo'),
+                syncPlain,
+                asyncPlain,
+            ].join('\n'),
+            'test/b.test.ts': [
+                subBA,
+                shorthandHelper('shortB', 'bar'),
+                bindingHelper('bindB', 'bar'),
+                syncGen,
+                asyncGenExpr,
+            ].join('\n'),
+        });
+
+        expect(runSuiteChecks(makeConfig(), cwd)).toEqual([]);
     });
 
     it('ignores same-file duplicates, small helpers, different operators, distinct APIs, async mismatch, and object keys', () => {
@@ -322,13 +419,14 @@ describe('MXL028 parametrize candidates', () => {
         expect(violations[1]?.line).toBe(1);
     });
 
-    it('ignores < 3 identical siblings, async/sync mix, different callees, split scopes, and empty bodies', () => {
+    it('ignores < 3 identical siblings, async/sync or failing/normal mix, different callees, split scopes, and empty bodies', () => {
         const cwd = createFixture({
             'test/a.test.ts': [
                 "describe('one', () => {",
                 "    it('a', () => { expect(f(1)).toBe(1); });",
                 "    it('b', () => { expect(f(2)).toBe(2); });",
                 "    it('asyncC', async () => { expect(f(3)).toBe(3); });",
+                "    it.failing('failingC', () => { expect(f(4)).toBe(4); });",
                 "    it('c', () => { expect(g(3)).toBe(3); });",
                 "    it('d', () => { expect(h(4)).toBe(4); });",
                 "    it('empty1', () => {});",
