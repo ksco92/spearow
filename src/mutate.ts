@@ -1,4 +1,5 @@
 import {
+    type ChildProcessByStdio,
     execFileSync,
     spawn,
 } from 'node:child_process';
@@ -8,15 +9,22 @@ import {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+    Readable,
+} from 'node:stream';
+
+import * as ts from 'typescript';
 
 import {
     ConfigError,
     IGNORED_DIRS,
     type MaxLintConfig,
+    assertContainedPathsExist,
     isEscapingRelative,
     isPlainObject,
     resolveContainedPath,
     resolveProjectRoot,
+    toPosixRelative,
     validateFailUnder,
 } from './config';
 import {
@@ -38,14 +46,9 @@ export interface MutateOptions {
     tests: string[];
     failUnder?: number;
     noCache: boolean;
-    timeoutMs?: number;
 }
 
-/**
- * Execution outcome recorded for a single mutant.
- */
-export type MutantOutcome = 'killed' | 'survived' | 'timeout' | 'error';
-
+type MutantOutcome = 'killed' | 'survived' | 'timeout' | 'error';
 type CachedOutcome = 'killed' | 'survived';
 
 interface JestRunResult {
@@ -57,6 +60,32 @@ interface PreparedMutant {
     mutant: Mutant;
     mutatedSource: string;
     cacheKey: string;
+}
+
+interface WalkedEntry {
+    realPath: string;
+    logicalRel: string;
+    stat: fs.Stats;
+}
+
+interface MutateContext {
+    rootReal: string;
+    config: MaxLintConfig;
+    effectiveTestPaths: string[];
+}
+
+interface MutantRunnerContext {
+    tempDir: string;
+    jestConfigJson: string;
+    allowNetworkHosts: string[];
+    timeoutMs: number;
+}
+
+interface PreparedPlan {
+    originalSources: Map<string, string>;
+    mutants: Mutant[];
+    outcomes: Map<number, MutantOutcome>;
+    uncached: PreparedMutant[];
 }
 
 const STAGE_SKIP_DIRS = new Set<string>([
@@ -72,13 +101,39 @@ const NON_MUTABLE_SUFFIXES = [
     '.spec.tsx',
 ];
 
+const CACHE_SEGMENTS = [
+    '.cache',
+    'max-lint',
+    'mutate-cache.json',
+] as const;
+
 const BASELINE_TIMEOUT_MS = 60_000;
 const MIN_MUTANT_TIMEOUT_MS = 5_000;
 const MUTANT_TIMEOUT_MULTIPLIER = 4;
 const KILL_GRACE_MS = 150;
 
-function toPosixRelative(rootReal: string, filePath: string): string {
-    return path.relative(rootReal, filePath).split(path.sep).join('/');
+/**
+ * Validate positional mutate paths and `--diff` mutual exclusion and syntax.
+ *
+ * @internal
+ * @param paths - Positional file or directory arguments.
+ * @param diff - Optional git ref passed via `--diff`.
+ */
+export function validateMutateTargets(paths: string[], diff: string | undefined): void {
+    for (const entry of paths) {
+        if (entry.trim().length === 0) {
+            throw new ConfigError('positional mutate path must be a non-empty relative path.');
+        }
+    }
+    if (diff === undefined) {
+        return;
+    }
+    if (diff.trim().length === 0 || diff.startsWith('-')) {
+        throw new ConfigError('option "--diff" requires a non-empty git ref not starting with "-".');
+    }
+    if (paths.length > 0) {
+        throw new ConfigError('cannot combine positional paths with "--diff".');
+    }
 }
 
 function isExcludedByPatterns(relPosix: string, patterns: string[]): boolean {
@@ -97,15 +152,6 @@ function isExcludedByPatterns(relPosix: string, patterns: string[]): boolean {
     return false;
 }
 
-function isUnderAnyRoot(realPath: string, excludedRoots: string[]): boolean {
-    for (const excluded of excludedRoots) {
-        if (realPath === excluded || realPath.startsWith(`${excluded}${path.sep}`)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 function isMutableSourceFile(
     realPath: string,
     rootReal: string,
@@ -118,50 +164,62 @@ function isMutableSourceFile(
     if (NON_MUTABLE_SUFFIXES.some((suffix) => realPath.endsWith(suffix))) {
         return false;
     }
-    if (isUnderAnyRoot(realPath, excludedRoots)) {
+    if (excludedRoots.some((root) => realPath === root || realPath.startsWith(`${root}${path.sep}`))) {
         return false;
     }
-    return !isExcludedByPatterns(toPosixRelative(rootReal, realPath), excludePatterns);
+    const relPosix = toPosixRelative(rootReal, realPath);
+    if (relPosix.split('/').some((segment) => STAGE_SKIP_DIRS.has(segment))) {
+        return false;
+    }
+    return !isExcludedByPatterns(relPosix, excludePatterns);
 }
 
-function walkContainedEntries(
+function walkContainedTree(
     rootReal: string,
-    entries: string[],
-    includeFile: (realPath: string) => boolean,
-    visited: Set<string>,
-    out: Set<string>,
+    absPath: string,
+    logicalRel: string,
+    ancestors: Set<string>,
+    onEntry: (entry: WalkedEntry) => void,
 ): void {
-    for (const entry of entries) {
-        const resolved = path.resolve(rootReal, entry);
-        let real: string;
-        try {
-            real = fs.realpathSync(resolved);
-        } catch {
-            continue;
-        }
-        if (isEscapingRelative(path.relative(rootReal, real))) {
-            continue;
-        }
-        const stat = fs.statSync(real);
-        if (stat.isFile()) {
-            if (includeFile(real)) {
-                out.add(real);
-            }
-            continue;
-        }
-        if (!stat.isDirectory() || visited.has(real)) {
-            continue;
-        }
-        visited.add(real);
-        const childPaths: string[] = [];
-        for (const child of fs.readdirSync(real, {
+    let realPath: string;
+    try {
+        realPath = fs.realpathSync(absPath);
+    } catch {
+        return;
+    }
+    if (isEscapingRelative(path.relative(rootReal, realPath))) {
+        return;
+    }
+    const stat = fs.statSync(realPath);
+    if (stat.isFile()) {
+        onEntry({
+            realPath,
+            logicalRel,
+            stat,
+        });
+        return;
+    }
+    if (!stat.isDirectory() || ancestors.has(realPath)) {
+        return;
+    }
+    onEntry({
+        realPath,
+        logicalRel,
+        stat,
+    });
+    ancestors.add(realPath);
+    try {
+        for (const child of fs.readdirSync(realPath, {
             withFileTypes: true,
         })) {
-            if (!STAGE_SKIP_DIRS.has(child.name)) {
-                childPaths.push(path.join(real, child.name));
+            if (STAGE_SKIP_DIRS.has(child.name)) {
+                continue;
             }
+            const nextLogical = logicalRel === '' ? child.name : path.join(logicalRel, child.name);
+            walkContainedTree(rootReal, path.join(realPath, child.name), nextLogical, ancestors, onEntry);
         }
-        walkContainedEntries(rootReal, childPaths, includeFile, visited, out);
+    } finally {
+        ancestors.delete(realPath);
     }
 }
 
@@ -171,7 +229,14 @@ function collectContainedFiles(
     includeFile: (realPath: string) => boolean,
 ): string[] {
     const out = new Set<string>();
-    walkContainedEntries(rootReal, entries, includeFile, new Set<string>(), out);
+    for (const entry of entries) {
+        const absPath = path.resolve(rootReal, entry);
+        walkContainedTree(rootReal, absPath, path.relative(rootReal, absPath), new Set<string>(), (walked) => {
+            if (walked.stat.isFile() && includeFile(walked.realPath)) {
+                out.add(walked.realPath);
+            }
+        });
+    }
     return Array.from(out).sort();
 }
 
@@ -213,33 +278,13 @@ function resolveDiffChangedFiles(rootReal: string, diffRef: string): Set<string>
         if (rel.length === 0) {
             continue;
         }
-        const full = path.resolve(gitRootReal, rel);
         try {
-            changed.add(fs.realpathSync(full));
+            changed.add(fs.realpathSync(path.resolve(gitRootReal, rel)));
         } catch {
             continue;
         }
     }
     return changed;
-}
-
-function validatePathList(
-    rootReal: string,
-    cwd: string,
-    entries: string[],
-    label: string,
-): string[] {
-    const resolvedList: string[] = [];
-    for (const entry of entries) {
-        const resolved = resolveContainedPath(rootReal, entry, label, true);
-        if (!fs.existsSync(resolved)) {
-            throw new ConfigError(
-                `path "${entry}" in "${label}" does not exist relative to ${cwd}.`,
-            );
-        }
-        resolvedList.push(fs.realpathSync(resolved));
-    }
-    return resolvedList;
 }
 
 function resolveTargetPaths(
@@ -256,14 +301,7 @@ function resolveTargetPaths(
         ? validateFailUnder(options.failUnder, '"--fail-under"')
         : config.mutateFailUnder;
 
-    if (options.diff !== undefined) {
-        if (options.paths.length > 0) {
-            throw new ConfigError('cannot combine positional paths with "--diff".');
-        }
-        if (options.diff.trim().length === 0 || options.diff.startsWith('-')) {
-            throw new ConfigError('option "--diff" requires a non-empty git ref not starting with "-".');
-        }
-    }
+    validateMutateTargets(options.paths, options.diff);
 
     const effectiveTestPaths = options.tests.length > 0 ? options.tests : config.testPaths;
     if (effectiveTestPaths.length === 0) {
@@ -272,8 +310,8 @@ function resolveTargetPaths(
         );
     }
 
-    validatePathList(rootReal, cwd, options.tests, '--tests');
-    validatePathList(rootReal, cwd, options.paths, 'mutate path');
+    assertContainedPathsExist(rootReal, cwd, options.tests, '--tests');
+    assertContainedPathsExist(rootReal, cwd, options.paths, 'mutate path');
 
     const excludedRoots = [
         ...config.testPaths,
@@ -301,29 +339,79 @@ function resolveTargetPaths(
     };
 }
 
-function computeTestInputsHash(
-    rootReal: string,
-    config: MaxLintConfig,
-    effectiveTestPaths: string[],
-): string {
-    const files = collectContainedFiles(
-        rootReal,
+function collectTsconfigChain(rootReal: string, tsconfigRel: string): string[] {
+    const resolved = path.resolve(rootReal, tsconfigRel);
+    if (!fs.existsSync(resolved)) {
+        return [];
+    }
+    const real = fs.realpathSync(resolved);
+    const configFile = ts.readJsonConfigFile(real, ts.sys.readFile);
+    ts.parseJsonSourceFileConfigFileContent(configFile, ts.sys, path.dirname(real), undefined, real);
+    return [
+        real,
+        ...(configFile.extendedSourceFiles ?? []),
+    ].filter((filePath) => fs.existsSync(filePath));
+}
+
+function computeSharedInputsHash(ctx: MutateContext): string {
+    const testAndRootFiles = collectContainedFiles(
+        ctx.rootReal,
         [
             'package.json',
-            config.tsconfig,
-            ...effectiveTestPaths,
+            ...ctx.config.testPaths,
+            ...ctx.effectiveTestPaths,
         ],
         () => true,
     );
+    const allFiles = Array.from(new Set<string>([
+        ...testAndRootFiles,
+        ...collectTsconfigChain(ctx.rootReal, ctx.config.tsconfig),
+    ])).sort();
 
     const hash = createHash('sha256');
-    for (const filePath of files) {
-        hash.update(toPosixRelative(rootReal, filePath));
+    for (const filePath of allFiles) {
+        hash.update(toPosixRelative(ctx.rootReal, filePath));
         hash.update('\0');
         hash.update(fs.readFileSync(filePath));
         hash.update('\0');
     }
     return hash.digest('hex');
+}
+
+function computeSourceFileDigests(ctx: MutateContext): [string, string][] {
+    const sourceFiles = collectContainedFiles(ctx.rootReal, ctx.config.paths, () => true);
+    return sourceFiles.map((filePath) => {
+        const rel = toPosixRelative(ctx.rootReal, filePath);
+        const digest = createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+        return [
+            rel,
+            digest,
+        ];
+    });
+}
+
+function hasInvalidCacheSegment(realNm: string): boolean {
+    let probe = realNm;
+    for (let i = 0; i < CACHE_SEGMENTS.length; i += 1) {
+        probe = path.join(probe, CACHE_SEGMENTS[i]);
+        let stat: fs.Stats;
+        try {
+            stat = fs.lstatSync(probe);
+        } catch (error: unknown) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return false;
+            }
+            return true;
+        }
+        if (stat.isSymbolicLink()) {
+            return true;
+        }
+        const isLast = i === CACHE_SEGMENTS.length - 1;
+        if (isLast ? !stat.isFile() : !stat.isDirectory()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function resolveCacheFilePath(rootReal: string): string | undefined {
@@ -333,15 +421,14 @@ function resolveCacheFilePath(rootReal: string): string | undefined {
     }
     try {
         const realNm = fs.realpathSync(nodeModulesPath);
-        if (!fs.statSync(realNm).isDirectory()) {
+        const nmRel = path.relative(rootReal, realNm);
+        if (nmRel === '' || isEscapingRelative(nmRel) || !fs.statSync(realNm).isDirectory()) {
             return undefined;
         }
-        return resolveContainedPath(
-            rootReal,
-            path.join('node_modules', '.cache', 'max-lint', 'mutate-cache.json'),
-            'mutate cache',
-            false,
-        );
+        if (hasInvalidCacheSegment(realNm)) {
+            return undefined;
+        }
+        return resolveContainedPath(realNm, path.join(...CACHE_SEGMENTS), 'mutate cache', false);
     } catch {
         return undefined;
     }
@@ -372,57 +459,32 @@ function loadMutateCache(cacheFile: string | undefined): Record<string, CachedOu
 }
 
 function saveMutateCache(
+    rootReal: string,
     cacheFile: string | undefined,
     cache: Record<string, CachedOutcome>,
 ): void {
-    if (cacheFile === undefined) {
+    if (cacheFile === undefined || resolveCacheFilePath(rootReal) !== cacheFile) {
         return;
     }
     try {
         fs.mkdirSync(path.dirname(cacheFile), {
             recursive: true,
         });
-        fs.writeFileSync(cacheFile, JSON.stringify(cache), 'utf8');
-    } catch {
-        // Cache writes are best-effort so read-only environments still complete mutation testing.
-    }
-}
-
-function copyProjectDir(
-    srcDir: string,
-    dstDir: string,
-    rootReal: string,
-    visited: Set<string>,
-): void {
-    const entries = fs.readdirSync(srcDir, {
-        withFileTypes: true,
-    });
-    for (const entry of entries) {
-        if (STAGE_SKIP_DIRS.has(entry.name)) {
-            continue;
+        if (resolveCacheFilePath(rootReal) !== cacheFile) {
+            return;
         }
-        const srcPath = path.join(srcDir, entry.name);
-        const dstPath = path.join(dstDir, entry.name);
-        let realTarget: string;
+        const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollow;
+        const fd = fs.openSync(cacheFile, flags, 0o600);
         try {
-            realTarget = fs.realpathSync(srcPath);
-        } catch {
-            continue;
+            fs.writeFileSync(fd, JSON.stringify(cache), 'utf8');
+        } finally {
+            fs.closeSync(fd);
         }
-        if (isEscapingRelative(path.relative(rootReal, realTarget))) {
-            continue;
-        }
-        const stat = fs.statSync(realTarget);
-        if (stat.isDirectory()) {
-            if (!visited.has(realTarget)) {
-                visited.add(realTarget);
-                fs.mkdirSync(dstPath, {
-                    recursive: true,
-                });
-                copyProjectDir(realTarget, dstPath, rootReal, visited);
-            }
-        } else if (stat.isFile()) {
-            fs.copyFileSync(realTarget, dstPath);
+    } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EACCES' && code !== 'EROFS' && code !== 'EPERM') {
+            throw error;
         }
     }
 }
@@ -430,15 +492,25 @@ function copyProjectDir(
 function stageTempWorkspace(rootReal: string): string {
     const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'max-lint-mutate-')));
     try {
-        const visited = new Set<string>([
-            rootReal,
-        ]);
-        copyProjectDir(rootReal, tempDir, rootReal, visited);
+        walkContainedTree(rootReal, rootReal, '', new Set<string>(), (walked) => {
+            if (walked.logicalRel === '') {
+                return;
+            }
+            const dstPath = path.join(tempDir, walked.logicalRel);
+            if (walked.stat.isDirectory()) {
+                fs.mkdirSync(dstPath, {
+                    recursive: true,
+                });
+            } else if (walked.stat.isFile()) {
+                fs.copyFileSync(walked.realPath, dstPath);
+            }
+        });
 
         const nodeModulesPath = path.join(rootReal, 'node_modules');
         if (fs.existsSync(nodeModulesPath)) {
             const realNm = fs.realpathSync(nodeModulesPath);
-            if (!isEscapingRelative(path.relative(rootReal, realNm)) && fs.statSync(realNm).isDirectory()) {
+            const nmRel = path.relative(rootReal, realNm);
+            if (nmRel !== '' && !isEscapingRelative(nmRel) && fs.statSync(realNm).isDirectory()) {
                 fs.symlinkSync(realNm, path.join(tempDir, 'node_modules'), 'dir');
             }
         }
@@ -452,17 +524,62 @@ function stageTempWorkspace(rootReal: string): string {
     }
 }
 
-function runJestOnce(
-    cwd: string,
-    jestConfigJson: string,
-    allowNetworkHosts: string[],
+function signalProcessTree(
+    child: ChildProcessByStdio<null, Readable, Readable>,
+    useProcessGroup: boolean,
+    signal: NodeJS.Signals,
+): void {
+    if (useProcessGroup && child.pid !== undefined) {
+        try {
+            process.kill(-child.pid, signal);
+            return;
+        } catch (error: unknown) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+                return;
+            }
+        }
+    }
+    child.kill(signal);
+}
+
+function scheduleTimeoutKill(
+    child: ChildProcessByStdio<null, Readable, Readable>,
+    useProcessGroup: boolean,
     timeoutMs: number,
-): Promise<JestRunResult> {
+    onTimeoutTriggered: () => void,
+    onForceKill: () => void,
+): {
+    clear: () => void;
+} {
+    let killTimer: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+        onTimeoutTriggered();
+        signalProcessTree(child, useProcessGroup, 'SIGTERM');
+        killTimer = setTimeout(() => {
+            signalProcessTree(child, useProcessGroup, 'SIGKILL');
+            child.stdout.destroy();
+            child.stderr.destroy();
+            onForceKill();
+        }, KILL_GRACE_MS);
+        killTimer.unref();
+    }, timeoutMs);
+
+    return {
+        clear: (): void => {
+            clearTimeout(timer);
+            if (killTimer !== undefined) {
+                clearTimeout(killTimer);
+            }
+        },
+    };
+}
+
+function runJestOnce(runner: MutantRunnerContext): Promise<JestRunResult> {
+    const useProcessGroup = process.platform !== 'win32';
     return new Promise<JestRunResult>((resolve) => {
         const chunks: string[] = [];
         let timedOut = false;
         let settled = false;
-        let killTimer: NodeJS.Timeout | undefined;
 
         const child = spawn(
             process.execPath,
@@ -470,16 +587,17 @@ function runJestOnce(
                 '--experimental-vm-modules',
                 RUN_JEST_SCRIPT,
                 '--config',
-                jestConfigJson,
+                runner.jestConfigJson,
                 '--no-cache',
                 '--runInBand',
                 '--bail',
             ],
             {
-                cwd,
+                cwd: runner.tempDir,
+                detached: useProcessGroup,
                 env: {
                     ...process.env,
-                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(allowNetworkHosts),
+                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(runner.allowNetworkHosts),
                 },
                 stdio: [
                     'ignore',
@@ -494,10 +612,7 @@ function runJestOnce(
                 return;
             }
             settled = true;
-            clearTimeout(timer);
-            if (killTimer !== undefined) {
-                clearTimeout(killTimer);
-            }
+            timeoutGuard.clear();
             if (extraOutput !== undefined) {
                 chunks.push(extraOutput);
             }
@@ -507,16 +622,17 @@ function runJestOnce(
             });
         };
 
-        const timer = setTimeout(() => {
-            timedOut = true;
-            child.kill('SIGTERM');
-            killTimer = setTimeout(() => {
-                if (child.exitCode === null && child.signalCode === null) {
-                    child.kill('SIGKILL');
-                }
-            }, KILL_GRACE_MS);
-            killTimer.unref();
-        }, timeoutMs);
+        const timeoutGuard = scheduleTimeoutKill(
+            child,
+            useProcessGroup,
+            runner.timeoutMs,
+            () => {
+                timedOut = true;
+            },
+            () => {
+                finish('timeout');
+            },
+        );
 
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
@@ -528,6 +644,14 @@ function runJestOnce(
         });
         child.on('error', (error: Error) => {
             finish('error', error.message);
+        });
+        child.on('exit', () => {
+            if (timedOut) {
+                signalProcessTree(child, useProcessGroup, 'SIGKILL');
+                child.stdout.destroy();
+                child.stderr.destroy();
+                finish('timeout');
+            }
         });
         child.on('close', (code) => {
             if (timedOut) {
@@ -541,16 +665,6 @@ function runJestOnce(
             }
         });
     });
-}
-
-function mapRunStatusToOutcome(status: JestRunResult['status']): MutantOutcome {
-    if (status === 'passed') {
-        return 'survived';
-    }
-    if (status === 'failed') {
-        return 'killed';
-    }
-    return status;
 }
 
 function buildMutateJestConfigJson(
@@ -568,82 +682,87 @@ function buildMutateJestConfigJson(
 }
 
 async function runSingleMutant(
-    tempDir: string,
-    jestConfigJson: string,
-    allowNetworkHosts: string[],
+    runner: MutantRunnerContext,
     item: PreparedMutant,
     originalSource: string,
-    timeoutMs: number,
 ): Promise<MutantOutcome> {
-    const targetPath = path.join(tempDir, item.mutant.file);
+    const targetPath = path.join(runner.tempDir, item.mutant.file);
+    const targetStat = fs.lstatSync(targetPath);
+    const realTarget = fs.realpathSync(targetPath);
+    const targetRel = path.relative(runner.tempDir, realTarget);
+    if (!targetStat.isFile() || targetRel === '' || isEscapingRelative(targetRel)) {
+        throw new ConfigError(`refusing to mutate non-regular or escaping target "${item.mutant.file}".`);
+    }
+
     try {
         fs.writeFileSync(targetPath, item.mutatedSource, 'utf8');
-        const run = await runJestOnce(tempDir, jestConfigJson, allowNetworkHosts, timeoutMs);
-        return mapRunStatusToOutcome(run.status);
+        const run = await runJestOnce(runner);
+        if (run.status === 'passed') {
+            return 'survived';
+        }
+        return run.status === 'failed' ? 'killed' : run.status;
     } finally {
         fs.writeFileSync(targetPath, originalSource, 'utf8');
     }
 }
 
+async function runBaselineJest(runner: MutantRunnerContext): Promise<number | undefined> {
+    const baselineStart = Date.now();
+    const baseline = await runJestOnce(runner);
+    if (baseline.status === 'passed') {
+        return Date.now() - baselineStart;
+    }
+    process.stderr.write(
+        'max-lint: baseline test run failed; fix failing tests before running mutation testing.\n',
+    );
+    if (baseline.output.trim().length > 0) {
+        process.stderr.write(`${baseline.output.trimEnd()}\n`);
+    }
+    return undefined;
+}
+
 async function executeUncachedMutants(
-    rootReal: string,
-    config: MaxLintConfig,
-    effectiveTestPaths: string[],
-    uncached: PreparedMutant[],
-    originalSources: Map<string, string>,
-    outcomes: Map<number, MutantOutcome>,
+    ctx: MutateContext,
+    plan: PreparedPlan,
     cache: Record<string, CachedOutcome>,
-    options: MutateOptions,
+    noCache: boolean,
 ): Promise<{
     baselineFailed: boolean;
     cacheDirty: boolean;
 }> {
-    const tempDir = stageTempWorkspace(rootReal);
+    const tempDir = stageTempWorkspace(ctx.rootReal);
     let cacheDirty = false;
     try {
-        const jestConfigJson = buildMutateJestConfigJson(config, effectiveTestPaths, tempDir);
-        const baselineStart = Date.now();
-        const baseline = await runJestOnce(
+        const jestConfigJson = buildMutateJestConfigJson(ctx.config, ctx.effectiveTestPaths, tempDir);
+        const baselineMs = await runBaselineJest({
             tempDir,
             jestConfigJson,
-            config.allowNetworkHosts,
-            BASELINE_TIMEOUT_MS,
-        );
-        const baselineMs = Date.now() - baselineStart;
-        if (baseline.status !== 'passed') {
-            process.stderr.write(
-                'max-lint: baseline test run failed; fix failing tests before running mutation testing.\n',
-            );
-            if (baseline.output.trim().length > 0) {
-                process.stderr.write(`${baseline.output.trimEnd()}\n`);
-            }
+            allowNetworkHosts: ctx.config.allowNetworkHosts,
+            timeoutMs: BASELINE_TIMEOUT_MS,
+        });
+        if (baselineMs === undefined) {
             return {
                 baselineFailed: true,
                 cacheDirty: false,
             };
         }
 
-        const mutantTimeoutMs = options.timeoutMs ?? Math.max(
-            MIN_MUTANT_TIMEOUT_MS,
-            baselineMs * MUTANT_TIMEOUT_MULTIPLIER,
-        );
-        for (const item of uncached) {
-            const originalSource = originalSources.get(item.mutant.file) as string;
-            const outcome = await runSingleMutant(
-                tempDir,
-                jestConfigJson,
-                config.allowNetworkHosts,
-                item,
-                originalSource,
-                mutantTimeoutMs,
-            );
-            outcomes.set(item.mutant.id, outcome);
-            if (!options.noCache && (outcome === 'killed' || outcome === 'survived')) {
+        const runner: MutantRunnerContext = {
+            tempDir,
+            jestConfigJson,
+            allowNetworkHosts: ctx.config.allowNetworkHosts,
+            timeoutMs: Math.max(MIN_MUTANT_TIMEOUT_MS, baselineMs * MUTANT_TIMEOUT_MULTIPLIER),
+        };
+        // ponytail: sequential --runInBand runs in one staged dir, parallelize if multi-hundred-mutant targets bottleneck.
+        for (const item of plan.uncached) {
+            const originalSource = plan.originalSources.get(item.mutant.file) as string;
+            const outcome = await runSingleMutant(runner, item, originalSource);
+            plan.outcomes.set(item.mutant.id, outcome);
+            if (!noCache && (outcome === 'killed' || outcome === 'survived')) {
                 cache[item.cacheKey] = outcome;
                 cacheDirty = true;
             }
         }
-
         return {
             baselineFailed: false,
             cacheDirty,
@@ -661,62 +780,45 @@ function reportAndComputeExitCode(
     outcomes: Map<number, MutantOutcome>,
     failUnder: number,
 ): number {
-    let killed = 0;
-    let survived = 0;
-    let timeout = 0;
-    let error = 0;
+    const counts: Record<MutantOutcome, number> = {
+        killed: 0,
+        survived: 0,
+        timeout: 0,
+        error: 0,
+    };
 
     for (const mutant of mutants) {
         const outcome = outcomes.get(mutant.id) ?? 'error';
-        if (outcome === 'killed') {
-            killed += 1;
-            continue;
-        }
-        if (outcome === 'survived') {
-            survived += 1;
+        counts[outcome] += 1;
+        if (outcome !== 'killed') {
+            const tag = outcome.toUpperCase().padEnd(8);
             process.stdout.write(
-                `  SURVIVED ${mutant.file}:${mutant.line}:${mutant.column} (${mutant.operator}): ${mutant.original} -> ${mutant.replacement}\n`,
-            );
-        } else if (outcome === 'timeout') {
-            timeout += 1;
-            process.stdout.write(
-                `  TIMEOUT  ${mutant.file}:${mutant.line}:${mutant.column} (${mutant.operator}): ${mutant.original} -> ${mutant.replacement}\n`,
-            );
-        } else {
-            error += 1;
-            process.stdout.write(
-                `  ERROR    ${mutant.file}:${mutant.line}:${mutant.column} (${mutant.operator}): ${mutant.original} -> ${mutant.replacement}\n`,
+                `  ${tag} ${mutant.file}:${mutant.line}:${mutant.column} (${mutant.operator}): ${mutant.original} -> ${mutant.replacement}\n`,
             );
         }
     }
 
     const total = mutants.length;
-    const score = total === 0 ? 100 : (killed / total) * 100;
+    const score = total === 0 ? 100 : (counts.killed / total) * 100;
     process.stdout.write(
-        `max-lint: mutation score ${score.toFixed(2)}% (${killed} killed, ${survived} survived, ${timeout} timeout, ${error} error out of ${total}).\n`,
+        `max-lint: mutation score ${score.toFixed(2)}% (${counts.killed} killed, ${counts.survived} survived, ${counts.timeout} timeout, ${counts.error} error out of ${total}).\n`,
     );
 
-    if (error > 0 || timeout > 0) {
+    if (counts.error > 0 || counts.timeout > 0) {
         return 1;
     }
-    if (total > 0 && ((failUnder === 100 && survived > 0) || score < failUnder)) {
+    if (total > 0 && ((failUnder === 100 && counts.survived > 0) || score < failUnder)) {
         return 1;
     }
     return 0;
 }
 
-function prepareMutants(
+function collectFileMutants(
     targetFiles: string[],
     rootReal: string,
-    config: MaxLintConfig,
-    effectiveTestPaths: string[],
-    cache: Record<string, CachedOutcome>,
-    noCache: boolean,
 ): {
     originalSources: Map<string, string>;
     mutants: Mutant[];
-    outcomes: Map<number, MutantOutcome>;
-    uncached: PreparedMutant[];
 } {
     const originalSources = new Map<string, string>();
     const mutants: Mutant[] = [];
@@ -729,7 +831,19 @@ function prepareMutants(
         mutants.push(...fileMutants);
         nextId += fileMutants.length;
     }
+    return {
+        originalSources,
+        mutants,
+    };
+}
 
+function partitionCachedMutants(
+    ctx: MutateContext,
+    originalSources: Map<string, string>,
+    mutants: Mutant[],
+    cache: Record<string, CachedOutcome>,
+    noCache: boolean,
+): PreparedPlan {
     const outcomes = new Map<number, MutantOutcome>();
     const uncached: PreparedMutant[] = [];
     if (mutants.length === 0) {
@@ -741,21 +855,38 @@ function prepareMutants(
         };
     }
 
-    const testInputsHash = computeTestInputsHash(rootReal, config, effectiveTestPaths);
+    const sharedInputsHash = computeSharedInputsHash(ctx);
+    const sourceDigests = computeSourceFileDigests(ctx);
+    const otherSourcesHashes = new Map<string, string>();
     const jestConfigHash = createHash('sha256')
-        .update(buildMutateJestConfigJson(config, effectiveTestPaths, rootReal))
+        .update(buildMutateJestConfigJson(ctx.config, ctx.effectiveTestPaths, ctx.rootReal))
         .update('\0')
-        .update(JSON.stringify(config.allowNetworkHosts))
+        .update(JSON.stringify(ctx.config.allowNetworkHosts))
         .digest('hex');
 
     for (const mutant of mutants) {
-        const originalSource = originalSources.get(mutant.file) as string;
-        const mutatedSource = applyMutant(originalSource, mutant);
+        let otherHash = otherSourcesHashes.get(mutant.file);
+        if (otherHash === undefined) {
+            const hasher = createHash('sha256');
+            for (const [
+                rel,
+                digest,
+            ] of sourceDigests) {
+                if (rel !== mutant.file) {
+                    hasher.update(`${rel}\0${digest}\0`);
+                }
+            }
+            otherHash = hasher.digest('hex');
+            otherSourcesHashes.set(mutant.file, otherHash);
+        }
+
+        const mutatedSource = applyMutant(originalSources.get(mutant.file) as string, mutant);
         const cacheKey = createHash('sha256')
             .update(JSON.stringify([
                 mutant.file,
                 mutatedSource,
-                testInputsHash,
+                sharedInputsHash,
+                otherHash,
                 jestConfigHash,
             ]))
             .digest('hex');
@@ -806,37 +937,32 @@ export async function runMutate(
         return 0;
     }
 
+    const ctx: MutateContext = {
+        rootReal,
+        config,
+        effectiveTestPaths,
+    };
     const cacheFile = options.noCache ? undefined : resolveCacheFilePath(rootReal);
     const cache = loadMutateCache(cacheFile);
     const {
         originalSources,
         mutants,
-        outcomes,
-        uncached,
-    } = prepareMutants(targetFiles, rootReal, config, effectiveTestPaths, cache, options.noCache);
+    } = collectFileMutants(targetFiles, rootReal);
+    const plan = partitionCachedMutants(ctx, originalSources, mutants, cache, options.noCache);
 
-    if (mutants.length === 0) {
-        return reportAndComputeExitCode(mutants, outcomes, failUnder);
+    if (plan.mutants.length === 0) {
+        return reportAndComputeExitCode(plan.mutants, plan.outcomes, failUnder);
     }
 
-    if (uncached.length > 0) {
-        const run = await executeUncachedMutants(
-            rootReal,
-            config,
-            effectiveTestPaths,
-            uncached,
-            originalSources,
-            outcomes,
-            cache,
-            options,
-        );
+    if (plan.uncached.length > 0) {
+        const run = await executeUncachedMutants(ctx, plan, cache, options.noCache);
         if (run.baselineFailed) {
             return 1;
         }
         if (run.cacheDirty) {
-            saveMutateCache(cacheFile, cache);
+            saveMutateCache(rootReal, cacheFile, cache);
         }
     }
 
-    return reportAndComputeExitCode(mutants, outcomes, failUnder);
+    return reportAndComputeExitCode(plan.mutants, plan.outcomes, failUnder);
 }

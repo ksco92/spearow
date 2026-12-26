@@ -111,6 +111,18 @@ export function isEscapingRelative(rel: string): boolean {
 }
 
 /**
+ * Convert an absolute path to a project-relative POSIX path.
+ *
+ * @internal
+ * @param rootReal - Canonical project root directory.
+ * @param filePath - Path inside `rootReal`.
+ * @returns Forward-slash relative path.
+ */
+export function toPosixRelative(rootReal: string, filePath: string): string {
+    return path.relative(rootReal, filePath).split(path.sep).join('/');
+}
+
+/**
  * Resolve a project directory to its canonical real path.
  *
  * @internal
@@ -181,12 +193,13 @@ export function resolveContainedPath(
     allowRoot: boolean,
 ): string {
     if (
+        rawPath.trim().length === 0 ||
         path.isAbsolute(rawPath) ||
         rawPath.split(/[\\/]/).includes('..') ||
         /^[A-Za-z]:/.test(rawPath)
     ) {
         throw new ConfigError(
-            `"${key}" entry "${rawPath}" must be a relative path inside the project without ".." traversal.`,
+            `"${key}" entry "${rawPath}" must be a non-empty relative path inside the project without ".." traversal.`,
         );
     }
 
@@ -316,7 +329,16 @@ function parsePerFileIgnores(raw: unknown): Record<string, string[]> {
     return Object.fromEntries(entries);
 }
 
-function assertContainedPathsExist(
+/**
+ * Verify every path entry stays contained inside `rootReal` and exists on disk.
+ *
+ * @internal
+ * @param rootReal - Canonical project root directory.
+ * @param cwd - User-facing project root directory used in error messages.
+ * @param entries - Relative paths to validate.
+ * @param key - Config key or option label used in error messages.
+ */
+export function assertContainedPathsExist(
     rootReal: string,
     cwd: string,
     entries: string[],

@@ -157,27 +157,17 @@ function isSkippedNode(node: ts.Node): boolean {
     return false;
 }
 
-function createMutant(
-    id: number,
-    file: string,
-    sourceFile: ts.SourceFile,
-    start: number,
-    end: number,
-    replacement: string,
-    operator: string,
-): Mutant {
-    const pos = sourceFile.getLineAndCharacterOfPosition(start);
-    return {
-        id,
-        file,
-        line: pos.line + 1,
-        column: pos.character + 1,
-        start,
-        end,
-        original: sourceFile.text.slice(start, end),
-        replacement,
-        operator,
-    };
+function tokensCouldGlue(left: string, right: string): boolean {
+    if (/[A-Za-z0-9_$]/.test(left) && /[A-Za-z0-9_$]/.test(right)) {
+        return true;
+    }
+    if ((left === '+' && right === '+') || (left === '-' && right === '-')) {
+        return true;
+    }
+    return (
+        (left === '/' && (right === '/' || right === '*')) ||
+        (left === '*' && right === '/')
+    );
 }
 
 /**
@@ -194,6 +184,21 @@ export function generateMutants(sourceText: string, file: string, startId = 1): 
     const mutants: Mutant[] = [];
     let nextId = startId;
 
+    const pushMutant = (start: number, end: number, replacement: string, operator: string): void => {
+        const pos = sourceFile.getLineAndCharacterOfPosition(start);
+        mutants.push({
+            id: nextId++,
+            file,
+            line: pos.line + 1,
+            column: pos.character + 1,
+            start,
+            end,
+            original: sourceText.slice(start, end),
+            replacement,
+            operator,
+        });
+    };
+
     const visit = (node: ts.Node): void => {
         if (isSkippedNode(node)) {
             return;
@@ -202,38 +207,29 @@ export function generateMutants(sourceText: string, file: string, startId = 1): 
         if (ts.isBinaryExpression(node)) {
             const spec = BINARY_MUTATIONS.get(node.operatorToken.kind);
             if (spec !== undefined) {
-                mutants.push(createMutant(
-                    nextId++,
-                    file,
-                    sourceFile,
+                pushMutant(
                     node.operatorToken.getStart(sourceFile),
                     node.operatorToken.getEnd(),
                     spec.replacement,
                     spec.operator,
-                ));
+                );
             }
         } else if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
-            mutants.push(createMutant(
-                nextId++,
-                file,
-                sourceFile,
+            pushMutant(
                 node.getStart(sourceFile),
                 node.getEnd(),
                 node.kind === ts.SyntaxKind.TrueKeyword ? 'false' : 'true',
                 'boolean',
-            ));
+            );
         } else if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
             const operandStart = node.operand.getStart(sourceFile);
             const operandEnd = node.operand.getEnd();
-            mutants.push(createMutant(
-                nextId++,
-                file,
-                sourceFile,
+            pushMutant(
                 node.getStart(sourceFile),
                 node.getEnd(),
                 sourceText.slice(operandStart, operandEnd),
                 'unary',
-            ));
+            );
         }
 
         ts.forEachChild(node, visit);
@@ -256,5 +252,10 @@ export function applyMutant(sourceText: string, mutant: Mutant): string {
             `mutant #${mutant.id} span [${mutant.start}, ${mutant.end}) is out of bounds for length ${sourceText.length}.`,
         );
     }
-    return sourceText.slice(0, mutant.start) + mutant.replacement + sourceText.slice(mutant.end);
+    const lead = tokensCouldGlue(sourceText.charAt(mutant.start - 1), mutant.replacement.charAt(0)) ? ' ' : '';
+    const trail = tokensCouldGlue(
+        mutant.replacement.charAt(mutant.replacement.length - 1),
+        sourceText.charAt(mutant.end),
+    ) ? ' ' : '';
+    return sourceText.slice(0, mutant.start) + lead + mutant.replacement + trail + sourceText.slice(mutant.end);
 }

@@ -15,6 +15,7 @@ import {
 import {
     type MutateOptions,
     runMutate,
+    validateMutateTargets,
 } from './mutate';
 import {
     runTests,
@@ -118,9 +119,6 @@ function parseMutateFlag(
         if (value === undefined) {
             return 'option "--diff" requires a git ref value.';
         }
-        if (value.trim().length === 0 || value.startsWith('-')) {
-            return 'option "--diff" requires a non-empty git ref not starting with "-".';
-        }
         options.diff = value;
         return undefined;
     }
@@ -181,12 +179,7 @@ function parseMutateArgs(args: string[]): ParsedCommand {
         options.paths.push(arg);
     }
 
-    if (options.paths.length > 0 && options.diff !== undefined) {
-        return {
-            kind: 'error',
-            message: 'cannot combine positional paths with "--diff". Run "max-lint --help" for usage.',
-        };
-    }
+    validateMutateTargets(options.paths, options.diff);
 
     return {
         kind: 'mutate',
@@ -237,7 +230,7 @@ function parseArgs(argv: string[]): ParsedCommand {
  *
  * @param argv - Command-line arguments excluding node and script path.
  * @param cwd - Working directory containing `package.json`.
- * @param runners - Optional runner overrides for lint and test execution.
+ * @param runners - Optional runner overrides for lint, test, and mutate execution.
  * @returns Process exit code (`0` pass, `1` check failure, `2` usage or config error).
  */
 export async function main(

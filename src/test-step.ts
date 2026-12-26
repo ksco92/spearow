@@ -6,6 +6,7 @@ import * as path from 'node:path';
 
 import {
     type MaxLintConfig,
+    toPosixRelative,
     validateTestConfig,
 } from './config';
 
@@ -73,7 +74,7 @@ function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
     const patterns: string[] = [];
     for (const entry of testPaths) {
         const resolved = path.resolve(projectRoot, entry);
-        const rel = path.relative(projectRoot, resolved).split(path.sep).join('/');
+        const rel = toPosixRelative(projectRoot, resolved);
         const base = rel === '' ? '<rootDir>' : `<rootDir>/${rel}`;
         if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
             patterns.push(base);
