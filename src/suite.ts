@@ -96,6 +96,11 @@ interface SiblingTest {
     fingerprint: string;
 }
 
+interface FileContext {
+    relFile: string;
+    violations: SuiteViolation[];
+}
+
 interface LocalContext {
     names: ReadonlySet<string>;
     map: Map<string, string>;
@@ -253,8 +258,7 @@ function pureExprKey(expr: ts.Expression): string | undefined {
 function checkVacuousAssertion(
     node: ts.CallExpression,
     sourceFile: ts.SourceFile,
-    relFile: string,
-    violations: SuiteViolation[],
+    ctx: FileContext,
 ): void {
     const callee = unwrapExpression(node.expression);
     if (!ts.isPropertyAccessExpression(callee) || !EQUALITY_MATCHERS.has(callee.name.text)) {
@@ -277,8 +281,8 @@ function checkVacuousAssertion(
     const leftKey = pureExprKey(leftArg);
     const rightKey = pureExprKey(rightArg);
     if (leftKey !== undefined && leftKey === rightKey) {
-        violations.push({
-            file: relFile,
+        ctx.violations.push({
+            file: ctx.relFile,
             line: getLine(sourceFile, node),
             code: 'MXL024',
             message: `vacuous assertion: expect(${leftArg.getText(sourceFile)}).${callee.name.text}(${rightArg.getText(sourceFile)}) compares identical expressions.`,
@@ -326,10 +330,10 @@ function buildLocalContext(helper: TopLevelHelper): LocalContext {
 
 function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
-        return 'STR';
+        return preserveIdent ? `str:${JSON.stringify(node.text)}` : 'STR';
     }
     if (ts.isNumericLiteral(node) || ts.isBigIntLiteral(node)) {
-        return 'NUM';
+        return preserveIdent ? `num:${node.text}` : 'NUM';
     }
     if (ts.isRegularExpressionLiteral(node)) {
         return 'REG';
@@ -369,11 +373,14 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     if (
         ts.isPropertyAccessExpression(node) ||
         ts.isPropertyAssignment(node) ||
-        ts.isShorthandPropertyAssignment(node)
+        ts.isShorthandPropertyAssignment(node) ||
+        ts.isMethodDeclaration(node)
     ) {
         preservedChild = node.name;
     } else if (ts.isBindingElement(node)) {
-        preservedChild = node.propertyName ?? (ts.isObjectBindingPattern(node.parent) ? node.name : undefined);
+        preservedChild = node.propertyName ?? (
+            node.dotDotDotToken === undefined && ts.isObjectBindingPattern(node.parent) ? node.name : undefined
+        );
     }
     ts.forEachChild(node, (child) => {
         parts.push(normalizeAst(child, local, child === preservedChild));
@@ -485,8 +492,7 @@ function getLiteralLoopLength(node: ts.ForOfStatement | ts.ForStatement): number
 
 function reportSiblingDuplicates(
     siblings: SiblingTest[],
-    relFile: string,
-    violations: SuiteViolation[],
+    ctx: FileContext,
 ): void {
     const groups = new Map<string, SiblingTest[]>();
     for (const item of siblings) {
@@ -502,8 +508,8 @@ function reportSiblingDuplicates(
     for (const group of groups.values()) {
         const first = group[0];
         if (group.length >= MIN_SIBLING_TESTS) {
-            violations.push({
-                file: relFile,
+            ctx.violations.push({
+                file: ctx.relFile,
                 line: first.line,
                 code: 'MXL028',
                 message: `${group.length} sibling tests share identical structure; consolidate with it.each(...).`,
@@ -514,26 +520,25 @@ function reportSiblingDuplicates(
 
 function recordTestCall(
     fqParts: string[],
-    relFile: string,
     line: number,
     callName: string,
     callback: ts.ArrowFunction | ts.FunctionExpression,
     seenTests: Map<string, FileLocation>,
     siblings: SiblingTest[],
-    violations: SuiteViolation[],
+    ctx: FileContext,
 ): void {
     const fqKey = JSON.stringify(fqParts);
     const existing = seenTests.get(fqKey);
     if (existing !== undefined) {
-        violations.push({
-            file: relFile,
+        ctx.violations.push({
+            file: ctx.relFile,
             line,
             code: 'MXL026',
             message: `duplicate test name "${fqParts.join(' > ')}" (first defined at ${existing.file}:${existing.line}).`,
         });
     } else {
         seenTests.set(fqKey, {
-            file: relFile,
+            file: ctx.relFile,
             line,
         });
     }
@@ -558,10 +563,9 @@ function recordTestCall(
 function inspectScopeStatements(
     statements: readonly ts.Statement[],
     sourceFile: ts.SourceFile,
-    relFile: string,
     describeStack: string[],
     seenTests: Map<string, FileLocation>,
-    violations: SuiteViolation[],
+    ctx: FileContext,
 ): void {
     const siblings: SiblingTest[] = [];
 
@@ -585,31 +589,27 @@ function inspectScopeStatements(
             title,
         ];
         if (DESCRIBE_CALL_NAMES.has(callName) && ts.isBlock(callback.body)) {
-            inspectScopeStatements(callback.body.statements, sourceFile, relFile, fqParts, seenTests, violations);
+            inspectScopeStatements(callback.body.statements, sourceFile, fqParts, seenTests, ctx);
             continue;
         }
         if (TEST_CALL_NAMES.has(callName)) {
-            recordTestCall(fqParts, relFile, getLine(sourceFile, expr), callName, callback, seenTests, siblings, violations);
+            recordTestCall(fqParts, getLine(sourceFile, expr), callName, callback, seenTests, siblings, ctx);
         }
     }
 
-    reportSiblingDuplicates(siblings, relFile, violations);
+    reportSiblingDuplicates(siblings, ctx);
 }
 
-function inspectFileNodes(
-    sourceFile: ts.SourceFile,
-    relFile: string,
-    violations: SuiteViolation[],
-): void {
+function inspectFileNodes(sourceFile: ts.SourceFile, ctx: FileContext): void {
     const visit = (node: ts.Node): void => {
         if (ts.isCallExpression(node)) {
-            checkVacuousAssertion(node, sourceFile, relFile, violations);
+            checkVacuousAssertion(node, sourceFile, ctx);
         }
         if (ts.isForOfStatement(node) || ts.isForStatement(node)) {
             const count = getLiteralLoopLength(node);
             if (count !== undefined && count >= MIN_LOOP_ITEMS && containsExpectCall(node.statement)) {
-                violations.push({
-                    file: relFile,
+                ctx.violations.push({
+                    file: ctx.relFile,
                     line: getLine(sourceFile, node),
                     code: 'MXL028',
                     message: `loop over literal array with ${count} items contains expect(); use it.each(...) instead.`,
@@ -740,8 +740,12 @@ export function runSuiteChecks(
             scriptKind,
         );
 
-        inspectFileNodes(sourceFile, relFile, violations);
-        inspectScopeStatements(sourceFile.statements, sourceFile, relFile, [], seenTests, violations);
+        const ctx: FileContext = {
+            relFile,
+            violations,
+        };
+        inspectFileNodes(sourceFile, ctx);
+        inspectScopeStatements(sourceFile.statements, sourceFile, [], seenTests, ctx);
 
         for (const helper of extractTopLevelHelpers(sourceFile)) {
             const counts = countStatementsAndLines(helper.body, sourceFile);
@@ -750,7 +754,9 @@ export function runSuiteChecks(
             }
             const localCtx = buildLocalContext(helper);
             const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
-            const paramSig = helper.params.map((param) => normalizeAst(param.name, localCtx)).join(',');
+            const paramSig = helper.params.map((param) => (
+                `${param.dotDotDotToken ? '...' : ''}${normalizeAst(param.name, localCtx)}${param.questionToken ? '?' : ''}${param.initializer ? `=${normalizeAst(param.initializer, localCtx)}` : ''}`
+            )).join(',');
             const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
             const existing = seenHelpers.get(fingerprint);
             if (existing === undefined) {

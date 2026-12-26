@@ -209,24 +209,72 @@ describe('MXL027 duplicate test helpers', () => {
         expect(violations[0]?.file).toBe('test/b.test.ts');
     });
 
-    it('flags helpers with destructured object/array bindings and nested callback params', () => {
-        const destructured = (name: string, a: string, b: string, c: string, cbParam: string): string => [
+    it('flags helpers with destructured object/array bindings, object rest bindings, and nested callback params', () => {
+        const destructured = (name: string, a: string, b: string, c: string, cbParam: string, restName: string): string => [
             `function ${name}(input: { first: number; second: number }, list: number[]) {`,
-            `    const { first: ${a}, second: ${b} } = input;`,
+            `    const { first: ${a}, second: ${b}, ...${restName} } = input;`,
             `    const [${c}, , tail] = list;`,
             `    const items = list.map((${cbParam}) => ${cbParam} + tail);`,
-            '    const total = items.length;',
+            '    const total = items.length + Object.keys(' + restName + ').length;',
             `    return ${a} + ${b} + ${c} + total;`,
             '}',
         ].join('\n');
         const cwd = createFixture({
-            'test/a.test.ts': `${destructured('alpha', 'x', 'y', 'z', 'item')}\n`,
-            'test/b.test.ts': `${destructured('beta', 'p', 'q', 'r', 'elem')}\n`,
+            'test/a.test.ts': `${destructured('alpha', 'x', 'y', 'z', 'item', 'restA')}\n`,
+            'test/b.test.ts': `${destructured('beta', 'p', 'q', 'r', 'elem', 'restB')}\n`,
         });
 
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
         expect(violations).toHaveLength(1);
         expect(violations[0]?.file).toBe('test/b.test.ts');
+    });
+
+    it('ignores different param modifiers, literal object keys, and method declaration keys', () => {
+        const paramShape = (name: string, paramDecl: string): string => [
+            `function ${name}(${paramDecl}) {`,
+            '    const x = 1;',
+            '    const y = 2;',
+            '    const z = x + y;',
+            '    const w = z + 3;',
+            '    return [a, w];',
+            '}',
+        ].join('\n');
+        const litKeyObj = (name: string, keyExpr: string): string => [
+            `function ${name}(x: number) {`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    const out = { ${keyExpr}: x };`,
+            '    return out[0] + c;',
+            '}',
+        ].join('\n');
+        const methodKeyObj = (name: string, methodName: string): string => [
+            `function ${name}(${methodName}: number) {`,
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    const out = { ${methodName}() { return ${methodName} + c; } };`,
+            '    return out;',
+            '}',
+        ].join('\n');
+        const cwd = createFixture({
+            'test/a.test.ts': [
+                paramShape('plainA', 'a: number'),
+                litKeyObj('strKeyA', "'foo'"),
+                litKeyObj('numKeyA', '0'),
+                methodKeyObj('methA', 'foo'),
+            ].join('\n'),
+            'test/b.test.ts': [
+                paramShape('optB', 'a?: number'),
+                paramShape('restB', '...a: number[]'),
+                paramShape('defB', 'a = 10'),
+                litKeyObj('strKeyB', "'bar'"),
+                litKeyObj('numKeyB', '1'),
+                methodKeyObj('methB', 'bar'),
+            ].join('\n'),
+        });
+
+        expect(runSuiteChecks(makeConfig(), cwd)).toEqual([]);
     });
 
     it('ignores swapped params, shorthand keys, binding property names, shorthand/nested destructuring, param destructuring, and generator mismatch', () => {
@@ -762,6 +810,7 @@ describe('runLint integration with suite checks', () => {
             'real-tests/inside.test.ts': "it('inside', () => { expect(false).toBe(false); });\n",
         });
         fs.symlinkSync(path.join(cwd, 'missing.test.ts'), path.join(cwd, 'test', 'broken.test.ts'));
+        fs.symlinkSync(path.join(outside, 'ext.test.ts'), path.join(cwd, 'escaped.test.ts'));
         fs.symlinkSync(outside, path.join(cwd, 'escaped-dir'));
         fs.symlinkSync(path.join(cwd, 'real-tests'), path.join(cwd, 'linked-dir'));
 
@@ -771,6 +820,7 @@ describe('runLint integration with suite checks', () => {
                     'test',
                     'test/custom-spec.ts',
                     'test/missing.test.ts',
+                    'escaped.test.ts',
                     'escaped-dir',
                     'linked-dir',
                 ],
