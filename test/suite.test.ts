@@ -215,7 +215,7 @@ describe('MXL027 duplicate test helpers', () => {
             `    const { first: ${a}, second: ${b}, ...${restName} } = input;`,
             `    const [${c}, , tail] = list;`,
             `    const items = list.map((${cbParam}) => ${cbParam} + tail);`,
-            '    const total = items.length + Object.keys(' + restName + ').length;',
+            `    const total = items.length + Object.keys(${restName}).length;`,
             `    return ${a} + ${b} + ${c} + total;`,
             '}',
         ].join('\n');
@@ -227,6 +227,57 @@ describe('MXL027 duplicate test helpers', () => {
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
         expect(violations).toHaveLength(1);
         expect(violations[0]?.file).toBe('test/b.test.ts');
+    });
+
+    it('ignores distinct accessors, class fields, type member signatures, and private identifiers', () => {
+        const accessorHelper = (name: string, prop: string): string => [
+            `function ${name}(${prop}: number) {`,
+            '    const obj = {',
+            `        get ${prop}() { return ${prop}; },`,
+            `        set ${prop}(v: number) { void v; },`,
+            '    };',
+            '    const a = 1;',
+            '    return obj;',
+            '}',
+        ].join('\n');
+        const classFieldHelper = (name: string, prop: string): string => [
+            `function ${name}(${prop}: number) {`,
+            '    class Box {',
+            `        public ${prop} = 1;`,
+            `        #${prop} = 2;`,
+            `        public read() { return this.#${prop} + ${prop}; }`,
+            '    }',
+            '    const a = 1;',
+            '    const b = 2;',
+            '    return new Box().read() + a + b;',
+            '}',
+        ].join('\n');
+        const typeSigHelper = (name: string, prop: string): string => [
+            `function ${name}(${prop}: number) {`,
+            '    interface Shape {',
+            `        ${prop}: number;`,
+            `        ${prop}Fn(): number;`,
+            '    }',
+            '    const a = 1;',
+            '    const b = 2;',
+            '    const c = a + b;',
+            `    return c + ${prop} + (null as unknown as Shape).${prop};`,
+            '}',
+        ].join('\n');
+        const cwd = createFixture({
+            'test/a.test.ts': [
+                accessorHelper('accA', 'foo'),
+                classFieldHelper('clsA', 'foo'),
+                typeSigHelper('sigA', 'foo'),
+            ].join('\n'),
+            'test/b.test.ts': [
+                accessorHelper('accB', 'bar'),
+                classFieldHelper('clsB', 'bar'),
+                typeSigHelper('sigB', 'bar'),
+            ].join('\n'),
+        });
+
+        expect(runSuiteChecks(makeConfig(), cwd)).toEqual([]);
     });
 
     it('ignores different param modifiers, literal object keys, and method declaration keys', () => {

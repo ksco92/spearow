@@ -328,6 +328,28 @@ function buildLocalContext(helper: TopLevelHelper): LocalContext {
     };
 }
 
+function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
+    if (
+        ts.isPropertyAccessExpression(node) ||
+        ts.isPropertyAssignment(node) ||
+        ts.isShorthandPropertyAssignment(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isGetAccessorDeclaration(node) ||
+        ts.isSetAccessorDeclaration(node) ||
+        ts.isPropertyDeclaration(node) ||
+        ts.isPropertySignature(node) ||
+        ts.isMethodSignature(node)
+    ) {
+        return node.name;
+    }
+    if (ts.isBindingElement(node)) {
+        return node.propertyName ?? (
+            node.dotDotDotToken === undefined && ts.isObjectBindingPattern(node.parent) ? node.name : undefined
+        );
+    }
+    return undefined;
+}
+
 function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false): string {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
         return preserveIdent ? `str:${JSON.stringify(node.text)}` : 'STR';
@@ -351,6 +373,9 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     ) {
         return 'NUM';
     }
+    if (ts.isPrivateIdentifier(node)) {
+        return `priv:${node.text}`;
+    }
     if (ts.isIdentifier(node)) {
         if (preserveIdent || local === undefined || !local.names.has(node.text)) {
             return `id:${node.text}`;
@@ -369,19 +394,7 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
         parts.push(`op:${node.operator}`);
     }
-    let preservedChild: ts.Node | undefined;
-    if (
-        ts.isPropertyAccessExpression(node) ||
-        ts.isPropertyAssignment(node) ||
-        ts.isShorthandPropertyAssignment(node) ||
-        ts.isMethodDeclaration(node)
-    ) {
-        preservedChild = node.name;
-    } else if (ts.isBindingElement(node)) {
-        preservedChild = node.propertyName ?? (
-            node.dotDotDotToken === undefined && ts.isObjectBindingPattern(node.parent) ? node.name : undefined
-        );
-    }
+    const preservedChild = getPreservedPropertyChild(node);
     ts.forEachChild(node, (child) => {
         parts.push(normalizeAst(child, local, child === preservedChild));
     });
@@ -709,6 +722,43 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
     }
 }
 
+function checkDuplicateHelpers(
+    sourceFile: ts.SourceFile,
+    seenHelpers: Map<string, HelperRecord>,
+    ctx: FileContext,
+): void {
+    for (const helper of extractTopLevelHelpers(sourceFile)) {
+        const counts = countStatementsAndLines(helper.body, sourceFile);
+        if (counts.statements < MIN_HELPER_STATEMENTS && counts.nonBlankLines < MIN_HELPER_LINES) {
+            continue;
+        }
+        const localCtx = buildLocalContext(helper);
+        const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
+        const paramSig = helper.params.map((param) => {
+            const rest = param.dotDotDotToken !== undefined ? '...' : '';
+            const opt = param.questionToken !== undefined ? '?' : '';
+            const init = param.initializer !== undefined ? `=${normalizeAst(param.initializer, localCtx)}` : '';
+            return `${rest}${normalizeAst(param.name, localCtx)}${opt}${init}`;
+        }).join(',');
+        const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
+        const existing = seenHelpers.get(fingerprint);
+        if (existing === undefined) {
+            seenHelpers.set(fingerprint, {
+                name: helper.name,
+                file: ctx.relFile,
+                line: helper.line,
+            });
+        } else if (existing.file !== ctx.relFile) {
+            ctx.violations.push({
+                file: ctx.relFile,
+                line: helper.line,
+                code: 'MXL027',
+                message: `duplicate test helper "${helper.name}" matches "${existing.name}" at ${existing.file}:${existing.line}.`,
+            });
+        }
+    }
+}
+
 /**
  * Run read-only test suite hygiene checks (`MXL024`, `MXL026`–`MXL028`) and lockfile sync (`MXL029`).
  *
@@ -746,34 +796,7 @@ export function runSuiteChecks(
         };
         inspectFileNodes(sourceFile, ctx);
         inspectScopeStatements(sourceFile.statements, sourceFile, [], seenTests, ctx);
-
-        for (const helper of extractTopLevelHelpers(sourceFile)) {
-            const counts = countStatementsAndLines(helper.body, sourceFile);
-            if (counts.statements < MIN_HELPER_STATEMENTS && counts.nonBlankLines < MIN_HELPER_LINES) {
-                continue;
-            }
-            const localCtx = buildLocalContext(helper);
-            const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
-            const paramSig = helper.params.map((param) => (
-                `${param.dotDotDotToken ? '...' : ''}${normalizeAst(param.name, localCtx)}${param.questionToken ? '?' : ''}${param.initializer ? `=${normalizeAst(param.initializer, localCtx)}` : ''}`
-            )).join(',');
-            const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
-            const existing = seenHelpers.get(fingerprint);
-            if (existing === undefined) {
-                seenHelpers.set(fingerprint, {
-                    name: helper.name,
-                    file: relFile,
-                    line: helper.line,
-                });
-            } else if (existing.file !== relFile) {
-                violations.push({
-                    file: relFile,
-                    line: helper.line,
-                    code: 'MXL027',
-                    message: `duplicate test helper "${helper.name}" matches "${existing.name}" at ${existing.file}:${existing.line}.`,
-                });
-            }
-        }
+        checkDuplicateHelpers(sourceFile, seenHelpers, ctx);
     }
 
     checkLockfileSync(rootReal, violations);
