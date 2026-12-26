@@ -799,40 +799,39 @@ function checkLockfileSync(rootReal: string, violations: SuiteViolation[]): void
     }
 }
 
-function checkDuplicateHelpers(
+function checkDuplicateHelper(
+    helper: TopLevelHelper,
     sourceFile: ts.SourceFile,
     seenHelpers: Map<string, HelperRecord>,
     ctx: FileContext,
 ): void {
-    for (const helper of extractTopLevelHelpers(sourceFile)) {
-        const counts = countStatementsAndLines(helper.body, sourceFile);
-        if (counts.statements < MIN_HELPER_STATEMENTS && counts.nonBlankLines < MIN_HELPER_LINES) {
-            continue;
-        }
-        const localCtx = buildLocalContext(helper);
-        const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
-        const paramSig = helper.params.map((param) => {
-            const rest = param.dotDotDotToken !== undefined ? '...' : '';
-            const opt = param.questionToken !== undefined ? '?' : '';
-            const init = param.initializer !== undefined ? `=${normalizeAst(param.initializer, localCtx)}` : '';
-            return `${rest}${normalizeAst(param.name, localCtx)}${opt}${init}`;
-        }).join(',');
-        const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
-        const existing = seenHelpers.get(fingerprint);
-        if (existing === undefined) {
-            seenHelpers.set(fingerprint, {
-                name: helper.name,
-                file: ctx.relFile,
-                line: helper.line,
-            });
-        } else if (existing.file !== ctx.relFile) {
-            ctx.violations.push({
-                file: ctx.relFile,
-                line: helper.line,
-                code: 'MXL027',
-                message: `duplicate test helper "${helper.name}" matches "${existing.name}" at ${existing.file}:${existing.line}.`,
-            });
-        }
+    const counts = countStatementsAndLines(helper.body, sourceFile);
+    if (counts.statements < MIN_HELPER_STATEMENTS && counts.nonBlankLines < MIN_HELPER_LINES) {
+        return;
+    }
+    const localCtx = buildLocalContext(helper);
+    const prefix = `${helper.isAsync ? 'async' : 'sync'}:${helper.isGenerator ? 'gen' : 'plain'}`;
+    const paramSig = helper.params.map((param) => {
+        const rest = param.dotDotDotToken !== undefined ? '...' : '';
+        const opt = param.questionToken !== undefined ? '?' : '';
+        const init = param.initializer !== undefined ? `=${normalizeAst(param.initializer, localCtx)}` : '';
+        return `${rest}${normalizeAst(param.name, localCtx)}${opt}${init}`;
+    }).join(',');
+    const fingerprint = `${prefix}:${paramSig}:${normalizeAst(helper.body, localCtx)}`;
+    const existing = seenHelpers.get(fingerprint);
+    if (existing === undefined) {
+        seenHelpers.set(fingerprint, {
+            name: helper.name,
+            file: ctx.relFile,
+            line: helper.line,
+        });
+    } else if (existing.file !== ctx.relFile) {
+        ctx.violations.push({
+            file: ctx.relFile,
+            line: helper.line,
+            code: 'MXL027',
+            message: `duplicate test helper "${helper.name}" matches "${existing.name}" at ${existing.file}:${existing.line}.`,
+        });
     }
 }
 
@@ -873,7 +872,9 @@ export function runSuiteChecks(
         };
         inspectFileNodes(sourceFile, ctx);
         inspectScopeStatements(sourceFile.statements, sourceFile, [], seenTests, ctx);
-        checkDuplicateHelpers(sourceFile, seenHelpers, ctx);
+        for (const helper of extractTopLevelHelpers(sourceFile)) {
+            checkDuplicateHelper(helper, sourceFile, seenHelpers, ctx);
+        }
     }
 
     checkLockfileSync(rootReal, violations);

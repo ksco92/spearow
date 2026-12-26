@@ -20,6 +20,65 @@ export const CJS_TSCONFIG: string = JSON.stringify({
 const tempDirs: string[] = [];
 
 /**
+ * Default strict TypeScript config fixture shared across lint and rule tests.
+ */
+export const DEFAULT_TSCONFIG: Record<string, unknown> = {
+    compilerOptions: {
+        target: 'ES2022',
+        module: 'ESNext',
+        moduleResolution: 'bundler',
+        lib: [
+            'ES2022',
+        ],
+        strict: true,
+        noImplicitAny: true,
+        strictNullChecks: true,
+        noImplicitReturns: true,
+        noEmit: true,
+    },
+    include: [
+        'src/**/*.ts',
+        'test/**/*.ts',
+    ],
+};
+
+/**
+ * Minimal Jest ambient declarations for temporary TypeScript test fixtures.
+ */
+export const JEST_SHIM_DTS: string = [
+    'declare function describe(name: string, fn: () => void): void;',
+    'declare const it: {',
+    '    (name: string, fn: () => void): void;',
+    '    skip(name: string, fn: () => void): void;',
+    '};',
+    'declare function expect(value: unknown): { toBe(expected: unknown): void };',
+    '',
+].join('\n');
+
+/**
+ * Create a tracked temporary project containing `tsconfig.json` and the given files.
+ *
+ * @param files - Map of relative file paths to file contents.
+ * @param tsconfig - TypeScript configuration object written to `tsconfig.json`.
+ * @param prefix - Temporary directory name prefix.
+ * @returns Path to the created fixture directory.
+ */
+export function createTsFixture(
+    files: Record<string, string>,
+    tsconfig: Record<string, unknown> = DEFAULT_TSCONFIG,
+    prefix = 'max-lint-lint-',
+): string {
+    return createTempProject(
+        undefined,
+        {
+            'tsconfig.json': JSON.stringify(tsconfig, null, 2),
+            ...files,
+        },
+        prefix,
+    );
+}
+
+/**
  * Create a tracked temporary directory cleaned up by `cleanupTempDirs`.
  *
  * @param prefix - Prefix passed to `fs.mkdtempSync`.
