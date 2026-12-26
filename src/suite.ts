@@ -209,6 +209,20 @@ function getLine(sourceFile: ts.SourceFile, node: ts.Node): number {
     return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
 
+function getSignedNumericKey(node: ts.Node): string | undefined {
+    if (
+        !ts.isPrefixUnaryExpression(node) ||
+        (node.operator !== ts.SyntaxKind.MinusToken && node.operator !== ts.SyntaxKind.PlusToken)
+    ) {
+        return undefined;
+    }
+    const inner = unwrapExpression(node.operand);
+    if (ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner)) {
+        return `${ts.isBigIntLiteral(inner) ? 'bigint' : 'num'}:${node.operator}:${inner.text}`;
+    }
+    return undefined;
+}
+
 function pureExprKey(expr: ts.Expression): string | undefined {
     const node = unwrapExpression(expr);
     if (node.kind === ts.SyntaxKind.TrueKeyword) {
@@ -232,12 +246,9 @@ function pureExprKey(expr: ts.Expression): string | undefined {
     if (ts.isStringLiteralLike(node)) {
         return `str:${JSON.stringify(node.text)}`;
     }
-    if (ts.isPrefixUnaryExpression(node) && (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken)) {
-        const inner = unwrapExpression(node.operand);
-        if (ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner)) {
-            return `unary:${node.operator}:${pureExprKey(inner)}`;
-        }
-        return undefined;
+    const signedKey = getSignedNumericKey(node);
+    if (signedKey !== undefined) {
+        return signedKey;
     }
     if (ts.isIdentifier(node)) {
         return `id:${node.text}`;
@@ -325,16 +336,6 @@ function buildLocalContext(helper: TopLevelHelper): LocalContext {
     };
 }
 
-function isSignedNumericLiteral(node: ts.Node): node is ts.PrefixUnaryExpression & {
-    operand: ts.NumericLiteral | ts.BigIntLiteral;
-} {
-    return (
-        ts.isPrefixUnaryExpression(node) &&
-        (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken) &&
-        (ts.isNumericLiteral(node.operand) || ts.isBigIntLiteral(node.operand))
-    );
-}
-
 function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     if (
         ts.isPropertyAccessExpression(node) ||
@@ -352,14 +353,15 @@ function getPreservedPropertyChild(node: ts.Node): ts.Node | undefined {
     ) {
         return node.name;
     }
+    if (ts.isTypeReferenceNode(node)) {
+        return node.typeName;
+    }
     if (
-        ts.isComputedPropertyName(node) &&
-        (ts.isStringLiteralLike(node.expression) ||
-            ts.isNumericLiteral(node.expression) ||
-            ts.isBigIntLiteral(node.expression) ||
-            isSignedNumericLiteral(node.expression))
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        ts.isIdentifier(node.tagName) &&
+        /^[a-z]/.test(node.tagName.text)
     ) {
-        return node.expression;
+        return node.tagName;
     }
     if (ts.isBindingElement(node)) {
         return node.propertyName ?? (
@@ -385,14 +387,23 @@ function normalizeAst(node: ts.Node, local?: LocalContext, preserveIdent = false
     if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) {
         return 'TPL';
     }
-    if (isSignedNumericLiteral(node)) {
-        return preserveIdent ? `num:${node.operator}:${node.operand.text}` : 'NUM';
+    const signedKey = getSignedNumericKey(node);
+    if (signedKey !== undefined) {
+        return preserveIdent ? signedKey : 'NUM';
     }
     if (ts.isPrivateIdentifier(node)) {
         return `priv:${node.text}`;
     }
     if (ts.isJsxNamespacedName(node)) {
         return `jsxns:${node.namespace.text}:${node.name.text}`;
+    }
+    if (ts.isQualifiedName(node)) {
+        return `qname:${normalizeAst(node.left, local, true)}.${node.right.text}`;
+    }
+    if (ts.isComputedPropertyName(node)) {
+        const inner = unwrapExpression(node.expression);
+        const isStaticKey = ts.isStringLiteralLike(inner) || ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || getSignedNumericKey(inner) !== undefined;
+        return `${node.kind}(${normalizeAst(inner, local, isStaticKey)})`;
     }
     if (ts.isIdentifier(node)) {
         if (preserveIdent || local === undefined || !local.names.has(node.text)) {

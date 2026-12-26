@@ -285,10 +285,82 @@ describe('MXL027 duplicate test helpers', () => {
             'function fn(bar: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <div bar={bar}>{w + c}</div>;\n    return el;\n}',
         ],
         [
-            'JSX namespaced attribute',
+            'JSX namespaced attribute name',
             '.tsx',
             'function fn(href: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xlink:href={href}>{w + c}</svg>;\n    return el;\n}',
             'function fn(title: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xlink:title={title}>{w + c}</svg>;\n    return el;\n}',
+        ],
+        [
+            'JSX namespaced attribute namespace',
+            '.tsx',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xlink:href={x + c} />;\n    return el;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <svg xml:href={x + c} />;\n    return el;\n}',
+        ],
+        [
+            'intrinsic lowercase JSX opening tag',
+            '.tsx',
+            'function fn(sub: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <sub>{sub + w + c}</sub>;\n    return el;\n}',
+            'function fn(sup: number, w: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <sup>{sup + w + c}</sup>;\n    return el;\n}',
+        ],
+        [
+            'intrinsic lowercase JSX self-closing tag',
+            '.tsx',
+            'function fn(sub: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <sub />;\n    return [el, sub + c];\n}',
+            'function fn(sup: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <sup />;\n    return [el, sup + c];\n}',
+        ],
+        [
+            'type reference name',
+            '.ts',
+            'function fn(foo: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val: foo = c;\n    return val + foo;\n}',
+            'function fn(bar: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val: bar = c;\n    return val + bar;\n}',
+        ],
+        [
+            'qualified type reference right name',
+            '.ts',
+            'function fn(ns: number, foo: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val: ns.foo = c;\n    return val + ns + foo;\n}',
+            'function fn(ns: number, bar: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const val: ns.bar = c;\n    return val + ns + bar;\n}',
+        ],
+        [
+            'qualified type reference left name',
+            '.ts',
+            'function fn(a: number, foo: number) {\n    const x = 1;\n    const y = 2;\n    const z = x + y;\n    const val: a.foo = z;\n    return val + a + foo;\n}',
+            'function fn(b: number, foo: number) {\n    const x = 1;\n    const y = 2;\n    const z = x + y;\n    const val: b.foo = z;\n    return val + b + foo;\n}',
+        ],
+        [
+            'static computed positive numeric keys',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [+1]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [+2]: x };\n    return c;\n}',
+        ],
+        [
+            'wrapped parenthesized computed string key',
+            '.ts',
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [('foo')]: x };\n    return c;\n}",
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [('bar')]: x };\n    return c;\n}",
+        ],
+        [
+            'wrapped parenthesized computed negative numeric key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [(-1)]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [(-2)]: x };\n    return c;\n}',
+        ],
+        [
+            'wrapped negated parenthesized numeric key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-(1)]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-(2)]: x };\n    return c;\n}',
+        ],
+        [
+            'wrapped as-const computed string key',
+            '.ts',
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['foo' as const]: x };\n    return c;\n}",
+            "function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { ['bar' as const]: x };\n    return c;\n}",
+        ],
+        [
+            'static computed numeric vs bigint key',
+            '.ts',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1]: x };\n    return c;\n}',
+            'function fn(x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [-1n]: x };\n    return c;\n}',
         ],
         [
             'static computed string key',
@@ -350,23 +422,31 @@ describe('MXL027 duplicate test helpers', () => {
     it.each([
         [
             'plain constructor parameter',
+            '.ts',
             'function fn(foo: number) {\n    class Box {\n        constructor(foo: number) { void foo; }\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + foo;\n}',
             'function fn(bar: number) {\n    class Box {\n        constructor(bar: number) { void bar; }\n    }\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    return c + bar;\n}',
         ],
         [
             'dynamic computed property key',
+            '.ts',
             'function fn(foo: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [foo]: x };\n    return out[foo] + c;\n}',
             'function fn(bar: string, x: number) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const out = { [bar]: x };\n    return out[bar] + c;\n}',
         ],
-    ])('still flags renamed %s across files', (_label, fileA, fileB) => {
+        [
+            'uppercase JSX component tag parameter',
+            '.tsx',
+            'function fn(Sub: () => unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <Sub />;\n    return [el, c];\n}',
+            'function fn(Sup: () => unknown) {\n    const a = 1;\n    const b = 2;\n    const c = a + b;\n    const el = <Sup />;\n    return [el, c];\n}',
+        ],
+    ])('still flags renamed %s across files', (_label, ext, fileA, fileB) => {
         const cwd = createFixture({
-            'test/a.test.ts': `${fileA}\n`,
-            'test/b.test.ts': `${fileB}\n`,
+            [`test/a.test${ext}`]: `${fileA}\n`,
+            [`test/b.test${ext}`]: `${fileB}\n`,
         });
 
         const violations = runSuiteChecks(makeConfig(), cwd).filter((v) => v.code === 'MXL027');
         expect(violations).toHaveLength(1);
-        expect(violations[0]?.file).toBe('test/b.test.ts');
+        expect(violations[0]?.file).toBe(`test/b.test${ext}`);
     });
 
     it('ignores different param modifiers, literal object keys, and method declaration keys', () => {
@@ -576,8 +656,16 @@ describe('MXL028 parametrize candidates', () => {
             'for (const v of [1, 2]) { expect(v).toBeGreaterThan(0); }',
         ],
         [
-            'index for loop over literal array length',
+            'index for loop over literal array length with <',
             "for (let i = 0; i < ['a', 'b'].length; i++) { expect(i).toBeGreaterThanOrEqual(0); }",
+        ],
+        [
+            'index for loop over literal array length with <=',
+            'for (let i = 0; i <= [1, 2].length; i++) { expect(i).toBeDefined(); }',
+        ],
+        [
+            'index for loop over literal array length with !==',
+            'for (let i = 0; i !== [1, 2].length; i++) { expect(i).toBeDefined(); }',
         ],
     ])('flags %s containing expect()', (_label, loopCode) => {
         const cwd = createFixture({
@@ -642,7 +730,7 @@ describe('MXL028 parametrize candidates', () => {
         expect(violations[1]?.line).toBe(1);
     });
 
-    it('ignores < 3 identical siblings, async/sync or failing/normal mix, different callees, split scopes, and empty bodies', () => {
+    it('ignores < 3 identical siblings, wrapped computed keys, async/sync or failing/normal mix, different callees, split scopes, and empty bodies', () => {
         const cwd = createFixture({
             'test/a.test.ts': [
                 "describe('one', () => {",
@@ -650,6 +738,9 @@ describe('MXL028 parametrize candidates', () => {
                 "    it('b', () => { expect(f(2)).toBe(2); });",
                 "    it('asyncC', async () => { expect(f(3)).toBe(3); });",
                 "    it.failing('failingC', () => { expect(f(4)).toBe(4); });",
+                "    it('k1', () => { expect({ [(-1)]: 1 }).toEqual({}); });",
+                "    it('k2', () => { expect({ [(-2)]: 2 }).toEqual({}); });",
+                "    it('k3', () => { expect({ [(-3)]: 3 }).toEqual({}); });",
                 "    it('c', () => { expect(g(3)).toBe(3); });",
                 "    it('d', () => { expect(h(4)).toBe(4); });",
                 "    it('empty1', () => {});",
