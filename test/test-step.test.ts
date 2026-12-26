@@ -52,6 +52,9 @@ describe('buildJestConfig', () => {
                 '<rootDir>/test/**/*.test.ts',
                 '<rootDir>/test/**/*.test.tsx',
             ],
+            setupFilesAfterEnv: [
+                path.resolve(__dirname, '..', 'bin', 'block-network.js'),
+            ],
             modulePathIgnorePatterns: [
                 '<rootDir>/dist/',
                 '<rootDir>/build/',
@@ -131,6 +134,9 @@ describe('buildJestConfig', () => {
             '<rootDir>/test/unit/**/*.test.ts',
             '<rootDir>/test/unit/**/*.test.tsx',
             '<rootDir>/test/single.test.ts',
+        ]);
+        expect(jestConfig.setupFilesAfterEnv).toEqual([
+            path.resolve(__dirname, '..', 'bin', 'block-network.js'),
         ]);
         expect(jestConfig.collectCoverageFrom).toEqual([
             'src/**/*.ts',

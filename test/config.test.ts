@@ -52,6 +52,7 @@ describe('loadConfig', () => {
             tsconfig: 'tsconfig.json',
             preset: 'node',
             assertFunctions: [],
+            allowNetworkHosts: [],
             perFileIgnores: {},
         });
     });
@@ -82,6 +83,10 @@ describe('loadConfig', () => {
                     preset: 'react',
                     assertFunctions: [
                         'assertValid',
+                    ],
+                    allowNetworkHosts: [
+                        'localhost',
+                        '127.0.0.1',
                     ],
                     perFileIgnores: {
                         'src/legacy/*.ts': [
@@ -124,6 +129,10 @@ describe('loadConfig', () => {
             preset: 'react',
             assertFunctions: [
                 'assertValid',
+            ],
+            allowNetworkHosts: [
+                'localhost',
+                '127.0.0.1',
             ],
             perFileIgnores: {
                 'src/legacy/*.ts': [
@@ -253,7 +262,73 @@ describe('loadConfig', () => {
         expect(() => loadConfig(missingTest)).toThrow(/path "missing-tests" in "testPaths" does not exist/);
     });
 
-    it('rejects traversal, absolute, drive-relative, and symlink-escape paths across all path keys', () => {
+    it.each([
+        '../outside',
+        'sub/../../outside',
+        '/tmp/outside',
+        'C:outside',
+    ])('rejects traversal, absolute, and drive-relative path %s across all path keys', (badPath) => {
+        const baseFiles = {
+            'src/index.ts': 'export {};\n',
+            'test/index.test.ts': 'export {};\n',
+            'tsconfig.json': '{}',
+        };
+
+        const badSrc = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        badPath,
+                    ],
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(badSrc)).toThrow(ConfigError);
+
+        const badTest = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    testPaths: [
+                        badPath,
+                    ],
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(badTest)).toThrow(ConfigError);
+
+        const badTsconfig = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    tsconfig: badPath,
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(badTsconfig)).toThrow(ConfigError);
+
+        const badCoverage = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: badPath,
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(badCoverage)).toThrow(ConfigError);
+    });
+
+    it('rejects symlink-escape paths across all path keys', () => {
         const outside = createTempDir('max-lint-outside-');
         fs.writeFileSync(path.join(outside, 'outside.ts'), 'export {};\n', 'utf8');
         fs.writeFileSync(path.join(outside, 'tsconfig.json'), '{}', 'utf8');
@@ -263,66 +338,6 @@ describe('loadConfig', () => {
             'test/index.test.ts': 'export {};\n',
             'tsconfig.json': '{}',
         };
-
-        for (const badPath of [
-            '../outside',
-            'sub/../../outside',
-            '/tmp/outside',
-            'C:outside',
-        ]) {
-            const badSrc = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            badPath,
-                        ],
-                    },
-                },
-                baseFiles,
-            );
-            expect(() => loadConfig(badSrc)).toThrow(ConfigError);
-
-            const badTest = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            'src',
-                        ],
-                        testPaths: [
-                            badPath,
-                        ],
-                    },
-                },
-                baseFiles,
-            );
-            expect(() => loadConfig(badTest)).toThrow(ConfigError);
-
-            const badTsconfig = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            'src',
-                        ],
-                        tsconfig: badPath,
-                    },
-                },
-                baseFiles,
-            );
-            expect(() => loadConfig(badTsconfig)).toThrow(ConfigError);
-
-            const badCoverage = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            'src',
-                        ],
-                        coverageDir: badPath,
-                    },
-                },
-                baseFiles,
-            );
-            expect(() => loadConfig(badCoverage)).toThrow(ConfigError);
-        }
 
         const symPaths = createTempProject(
             {
@@ -441,31 +456,27 @@ describe('loadConfig', () => {
         expect(() => loadConfig(rootParentSymCoverage)).toThrow(/resolves to the project root via symlink/);
     });
 
-    it('rejects blank and project-root coverageDir values', () => {
-        const baseFiles = {
-            'src/index.ts': 'export {};\n',
-            'tsconfig.json': '{}',
-        };
-
-        for (const badDir of [
-            '',
-            '   ',
-            '.',
-            './',
-        ]) {
-            const cwd = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            'src',
-                        ],
-                        coverageDir: badDir,
-                    },
+    it.each([
+        '',
+        '   ',
+        '.',
+        './',
+    ])('rejects blank and project-root coverageDir value %j', (badDir) => {
+        const cwd = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    coverageDir: badDir,
                 },
-                baseFiles,
-            );
-            expect(() => loadConfig(cwd)).toThrow(ConfigError);
-        }
+            },
+            {
+                'src/index.ts': 'export {};\n',
+                'tsconfig.json': '{}',
+            },
+        );
+        expect(() => loadConfig(cwd)).toThrow(ConfigError);
     });
 
     it('rejects non-string or missing tsconfig or tsconfig pointing at a directory', () => {
@@ -548,7 +559,71 @@ describe('loadConfig', () => {
         expect(() => loadConfig(invalidPreset)).toThrow(/"preset" must be "node" or "react"/);
     });
 
-    it('validates perFileIgnores shape, globs, and rule arrays', () => {
+    it('validates allowNetworkHosts as an array of non-empty strings', () => {
+        const baseFiles = {
+            'src/index.ts': 'export {};\n',
+            'tsconfig.json': '{}',
+        };
+
+        const nonArray = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    allowNetworkHosts: 'localhost',
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(nonArray)).toThrow(/"allowNetworkHosts" must be an array/);
+
+        const blankHost = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    allowNetworkHosts: [
+                        '   ',
+                    ],
+                },
+            },
+            baseFiles,
+        );
+        expect(() => loadConfig(blankHost)).toThrow(/every entry in "allowNetworkHosts" must be a non-empty string/);
+    });
+
+    it.each([
+        '',
+        '   ',
+        '/abs/*.ts',
+        '\\win\\*.ts',
+        'src/',
+        'src\\',
+    ])('rejects invalid perFileIgnores glob %j', (badGlob) => {
+        const cwd = createTempProject(
+            {
+                'max-lint': {
+                    paths: [
+                        'src',
+                    ],
+                    perFileIgnores: {
+                        [badGlob]: [
+                            'no-console',
+                        ],
+                    },
+                },
+            },
+            {
+                'src/index.ts': 'export {};\n',
+                'tsconfig.json': '{}',
+            },
+        );
+        expect(() => loadConfig(cwd)).toThrow(/invalid glob/);
+    });
+
+    it('validates perFileIgnores shape and rule arrays', () => {
         const baseFiles = {
             'src/index.ts': 'export {};\n',
             'tsconfig.json': '{}',
@@ -566,32 +641,6 @@ describe('loadConfig', () => {
             baseFiles,
         );
         expect(() => loadConfig(nonObject)).toThrow(/"perFileIgnores" must be an object/);
-
-        for (const badGlob of [
-            '',
-            '   ',
-            '/abs/*.ts',
-            '\\win\\*.ts',
-            'src/',
-            'src\\',
-        ]) {
-            const cwd = createTempProject(
-                {
-                    'max-lint': {
-                        paths: [
-                            'src',
-                        ],
-                        perFileIgnores: {
-                            [badGlob]: [
-                                'no-console',
-                            ],
-                        },
-                    },
-                },
-                baseFiles,
-            );
-            expect(() => loadConfig(cwd)).toThrow(/invalid glob/);
-        }
 
         const emptyRules = createTempProject(
             {
@@ -644,6 +693,7 @@ describe('validateTestConfig', () => {
         tsconfig: 'tsconfig.json',
         preset: 'node' as const,
         assertFunctions: [],
+        allowNetworkHosts: [],
         perFileIgnores: {},
     };
 
@@ -879,7 +929,7 @@ describe('validateTsconfig', () => {
         expect(() => validateTsconfig(dupFlagCwd, 'tsconfig.json')).toThrow(/"noImplicitAny: false"/);
     });
 
-    it('rejects unreadable, syntactically invalid, circular, and fail-closed tsconfigs', () => {
+    it('rejects unreadable, syntactically invalid, and circular tsconfigs', () => {
         const cwd = createTempProject(undefined, {
             'bad-json.json': '{ "compilerOptions": ',
             'bad-option.json': JSON.stringify({
@@ -893,52 +943,51 @@ describe('validateTsconfig', () => {
             'cycle-b.json': JSON.stringify({
                 extends: './cycle-a.json',
             }),
-            'valid.json': JSON.stringify({
-                compilerOptions: {
-                    strict: true,
-                },
-            }),
         });
 
         expect(() => validateTsconfig(cwd, 'missing.json')).toThrow(/failed to read tsconfig/);
         expect(() => validateTsconfig(cwd, 'bad-json.json')).toThrow(/invalid tsconfig/);
         expect(() => validateTsconfig(cwd, 'bad-option.json')).toThrow(/invalid tsconfig/);
         expect(() => validateTsconfig(cwd, 'cycle-a.json')).toThrow(/invalid tsconfig/);
+    });
 
+    it.each([
+        [
+            undefined,
+            /failed to read tsconfig/,
+        ],
+        [
+            '{ bad',
+            /failed to parse tsconfig/,
+        ],
+        [
+            '[]',
+            /config must be a JSON object/,
+        ],
+    ] as const)('fails closed when second tsconfig read returns %j', (injected, expected) => {
+        const cwd = createTempProject(undefined, {
+            'valid.json': JSON.stringify({
+                compilerOptions: {
+                    strict: true,
+                },
+            }),
+        });
         const realReadFile = ts.sys.readFile.bind(ts.sys);
         const validPath = fs.realpathSync(path.join(cwd, 'valid.json'));
-        for (const [
-            injected,
-            expected,
-        ] of [
-            [
-                undefined,
-                /failed to read tsconfig/,
-            ],
-            [
-                '{ bad',
-                /failed to parse tsconfig/,
-            ],
-            [
-                '[]',
-                /config must be a JSON object/,
-            ],
-        ] as const) {
-            let reads = 0;
-            const readSpy = jest.spyOn(ts.sys, 'readFile').mockImplementation((filePath, encoding) => {
-                if (filePath === validPath) {
-                    reads += 1;
-                    if (reads > 1) {
-                        return injected;
-                    }
+        let reads = 0;
+        const readSpy = jest.spyOn(ts.sys, 'readFile').mockImplementation((filePath, encoding) => {
+            if (filePath === validPath) {
+                reads += 1;
+                if (reads > 1) {
+                    return injected;
                 }
-                return realReadFile(filePath, encoding);
-            });
-            try {
-                expect(() => validateTsconfig(cwd, 'valid.json')).toThrow(expected);
-            } finally {
-                readSpy.mockRestore();
             }
+            return realReadFile(filePath, encoding);
+        });
+        try {
+            expect(() => validateTsconfig(cwd, 'valid.json')).toThrow(expected);
+        } finally {
+            readSpy.mockRestore();
         }
     });
 });

@@ -29,6 +29,7 @@
     "max-lint": "bin/max-lint.js"
   },
   "files": [
+    "bin/block-network.js",
     "bin/import-esm.js",
     "bin/max-lint.js",
     "bin/run-jest.js",

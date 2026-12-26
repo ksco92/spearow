@@ -175,6 +175,7 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 | `tsconfig` | `string` | Optional (`"tsconfig.json"`) | Project-relative TypeScript config inside the project, validated and passed to ESLint, `tsc`, and `ts-jest`. |
 | `preset` | `"node" \| "react"` | Optional (`"node"`) | Selects Node rules/`node` Jest env or adds React ESLint/hooks rules, browser globals, and `jsdom`. |
 | `assertFunctions` | `string[]` | Optional (`[]`) | Extra assertion function patterns allowed by `jest/expect-expect`. |
+| `allowNetworkHosts` | `string[]` | Optional (`[]`) | Hostnames allowed for outbound TCP/HTTP/HTTPS/`fetch` calls during tests (case-insensitive exact match). |
 | `perFileIgnores` | `Record<string, string[]>` | Optional (`{}`) | Relative file globs mapped to non-empty lists of ESLint rule IDs to disable. |
 
 ## Bundled style and rules
@@ -188,6 +189,8 @@ Configure `max-lint` under the `"max-lint"` object in `package.json`. Unknown ke
 - **Tests (`*.test.ts`, `*.test.tsx`):** `eslint-plugin-jest` recommended rules (`jest/expect-expect` with `assertFunctions`), with JSDoc requirements, `explicit-module-boundary-types`, and `no-warning-comments` relaxed.
 - **React (`preset: "react"`):** adds browser globals, JSX parsing, `@eslint-react/eslint-plugin` `recommended-typescript`, `@eslint-react/no-class-component`, `eslint-plugin-react-hooks` (`rules-of-hooks`, `exhaustive-deps`), `{react,react-*,react-*/**}` import grouping, and `jest-environment-jsdom`.
 - **Locked `tsconfig` flags:** rejects `false` anywhere in the `extends` chain (via TypeScript's config parser and AST) for `strict`, `noImplicitAny`, `strictNullChecks`, and `noImplicitReturns`, and enables all four during type-checking.
+- **Suite and lockfile checks (`lint`):** after ESLint and `tsc` pass, read-only AST/JSON checks report `MXL024` (vacuous assertions such as `expect(true).toBe(true)` or pure self-comparisons), `MXL026` (duplicate fully-qualified test names across `testPaths`), `MXL027` (duplicate top-level test helpers with `>= 5` statements or `>= 10` non-blank body lines across 2+ files), `MXL028` (loops over literal arrays of `>= 2` items containing `expect(...)`, or `>= 3` sibling tests with identical constant-normalized bodies), and `MXL029` (`package-lock.json` `version` or `packages[""].version` mismatch against `package.json`).
+- **Network isolation (`test`):** injects `bin/block-network.js` via `setupFilesAfterEnv` to block `net.Socket.prototype.connect`, `http.request`/`http.get`, `https.request`/`https.get`, and `globalThis.fetch` with `NetworkBlockedError`, while allowing Unix domain sockets and hostnames listed in `allowNetworkHosts`.
 - **Coverage floor (`test`):** sets Jest `roots` to `['<rootDir>']` so unimported files matching `coverageSource` are measured, requires 95% global coverage across statements, branches, functions, and lines (`html`, `text-summary`, `text`, `lcov`, `json-summary`), and fails when zero statements are measured.
 
 ## Commands and exit codes

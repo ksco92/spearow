@@ -14,6 +14,9 @@ import {
 import {
     buildEslintConfig,
 } from './eslint-config';
+import {
+    runSuiteChecks,
+} from './suite';
 
 function runTypeCheck(cwd: string, tsconfig: string): number {
     const parsed = validateTsconfig(cwd, tsconfig);
@@ -73,6 +76,7 @@ export async function runLint(
         );
     }
 
+    const lintedFiles = new Set<string>();
     for (const result of results) {
         const realPath = fs.realpathSync(result.filePath);
         const rel = path.relative(resolvedCwd, realPath);
@@ -81,6 +85,7 @@ export async function runLint(
                 `file "${result.filePath}" resolves outside project root ${resolvedCwd}.`,
             );
         }
+        lintedFiles.add(realPath);
     }
 
     if (!check) {
@@ -100,5 +105,14 @@ export async function runLint(
         return 1;
     }
 
-    return runTypeCheck(resolvedCwd, config.tsconfig);
+    const tscExit = runTypeCheck(resolvedCwd, config.tsconfig);
+    if (tscExit !== 0) {
+        return tscExit;
+    }
+
+    const violations = runSuiteChecks(config, resolvedCwd, lintedFiles);
+    for (const violation of violations) {
+        process.stdout.write(`${violation.file}:${violation.line}:1: ${violation.code} ${violation.message}\n`);
+    }
+    return violations.length > 0 ? 1 : 0;
 }

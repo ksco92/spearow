@@ -22,6 +22,7 @@ export interface JestConfig {
     testEnvironment: string;
     roots: string[];
     testMatch: string[];
+    setupFilesAfterEnv: string[];
     modulePathIgnorePatterns: string[];
     transform: Record<
         string,
@@ -61,6 +62,7 @@ const TS_JEST_HYBRID_MODULE_CODE = 151002;
 const ZERO_STATEMENTS_MESSAGE =
     "max-lint: coverage measured no files that contain statements; check 'coverageSource' and 'coverageOmit' in package.json.\n";
 const RUN_JEST_SCRIPT = path.resolve(__dirname, '..', 'bin', 'run-jest.js');
+const BLOCK_NETWORK_SCRIPT = path.resolve(__dirname, '..', 'bin', 'block-network.js');
 
 function buildTestMatch(testPaths: string[], projectRoot: string): string[] {
     const patterns: string[] = [];
@@ -98,6 +100,9 @@ export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig 
             '<rootDir>',
         ],
         testMatch: buildTestMatch(config.testPaths, projectRoot),
+        setupFilesAfterEnv: [
+            BLOCK_NETWORK_SCRIPT,
+        ],
         modulePathIgnorePatterns: [
             '<rootDir>/dist/',
             '<rootDir>/build/',
@@ -141,7 +146,11 @@ export function buildJestConfig(config: MaxLintConfig, cwd: string): JestConfig 
     };
 }
 
-function runBundledJest(jestConfig: JestConfig, cwd: string): Promise<number> {
+function runBundledJest(
+    jestConfig: JestConfig,
+    cwd: string,
+    allowNetworkHosts: string[],
+): Promise<number> {
     return new Promise((resolve, reject) => {
         const child = spawn(
             process.execPath,
@@ -154,6 +163,10 @@ function runBundledJest(jestConfig: JestConfig, cwd: string): Promise<number> {
             ],
             {
                 cwd,
+                env: {
+                    ...process.env,
+                    MAX_LINT_ALLOW_NETWORK_HOSTS: JSON.stringify(allowNetworkHosts),
+                },
                 stdio: [
                     'ignore',
                     'pipe',
@@ -208,7 +221,7 @@ export async function runTests(
         force: true,
     });
 
-    const exitCode = await runBundledJest(jestConfig, projectRoot);
+    const exitCode = await runBundledJest(jestConfig, projectRoot, config.allowNetworkHosts);
     if (exitCode !== 0) {
         return 1;
     }

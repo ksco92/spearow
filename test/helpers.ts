@@ -94,6 +94,7 @@ export function makeConfig(overrides: Partial<MaxLintConfig> = {}): MaxLintConfi
         tsconfig: 'tsconfig.json',
         preset: 'node',
         assertFunctions: [],
+        allowNetworkHosts: [],
         perFileIgnores: {},
         ...overrides,
     };

@@ -36,6 +36,7 @@ export interface MaxLintConfig {
     tsconfig: string;
     preset: Preset;
     assertFunctions: string[];
+    allowNetworkHosts: string[];
     perFileIgnores: Record<string, string[]>;
 }
 
@@ -56,6 +57,7 @@ const KNOWN_KEYS = new Set<string>([
     'tsconfig',
     'preset',
     'assertFunctions',
+    'allowNetworkHosts',
     'perFileIgnores',
 ]);
 
@@ -326,6 +328,7 @@ export function loadConfig(cwd: string): MaxLintConfig {
     const coverageOmit = parseStringArray(rawSection.coverageOmit, 'coverageOmit', false);
     const exclude = parseStringArray(rawSection.exclude, 'exclude', false);
     const assertFunctions = parseStringArray(rawSection.assertFunctions, 'assertFunctions', false);
+    const allowNetworkHosts = parseStringArray(rawSection.allowNetworkHosts, 'allowNetworkHosts', false);
     const coverageDir = parseOptionalString(rawSection.coverageDir, 'coverageDir', 'coverage');
     const tsconfig = parseOptionalString(rawSection.tsconfig, 'tsconfig', 'tsconfig.json');
     const preset = parsePreset(rawSection.preset);
@@ -352,6 +355,7 @@ export function loadConfig(cwd: string): MaxLintConfig {
         tsconfig,
         preset,
         assertFunctions,
+        allowNetworkHosts,
         perFileIgnores,
     };
 }
