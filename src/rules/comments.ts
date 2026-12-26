@@ -37,7 +37,10 @@ function isClassExported(classNode: AstNode | null | undefined, exportedNames: S
     if (!classNode) {
         return false;
     }
-    if (isExportedDeclaration(classNode) || isNamedExported(classNode, exportedNames)) {
+    if (
+        isExportedDeclaration(classNode) ||
+        (classNode.parent?.type === 'Program' && isNamedExported(classNode, exportedNames))
+    ) {
         return true;
     }
     if (classNode.type === 'ClassExpression' && classNode.parent?.type === 'VariableDeclarator') {
@@ -45,7 +48,7 @@ function isClassExported(classNode: AstNode | null | undefined, exportedNames: S
         if (decl && isExportedDeclaration(decl)) {
             return true;
         }
-        return isNamedExported(classNode.parent, exportedNames);
+        return decl?.parent?.type === 'Program' && isNamedExported(classNode.parent, exportedNames);
     }
     return false;
 }
@@ -73,7 +76,8 @@ function resolveCallableTarget(
     isUnexportedHelper: boolean;
 } | null {
     if (node.type === 'FunctionDeclaration') {
-        const exported = isExportedDeclaration(node) || isNamedExported(node, exportedNames);
+        const exported = isExportedDeclaration(node) ||
+            (node.parent?.type === 'Program' && isNamedExported(node, exportedNames));
         return {
             target: isExportedDeclaration(node) && node.parent ? node.parent : node,
             isUnexportedHelper: !exported,
@@ -94,13 +98,10 @@ function resolveCallableTarget(
     if (!parent) {
         return null;
     }
-    if (parent.type === 'ExportDefaultDeclaration' && parent.declaration === node) {
-        return {
-            target: parent,
-            isUnexportedHelper: false,
-        };
-    }
-    if (parent.type === 'Property' && parent.value === node) {
+    if (
+        (parent.type === 'ExportDefaultDeclaration' && parent.declaration === node) ||
+        (parent.type === 'Property' && parent.value === node)
+    ) {
         return {
             target: parent,
             isUnexportedHelper: false,
@@ -118,7 +119,8 @@ function resolveCallableTarget(
         return null;
     }
 
-    const exported = isExportedDeclaration(declaration) || isNamedExported(parent, exportedNames);
+    const exported = isExportedDeclaration(declaration) ||
+        (declaration.parent?.type === 'Program' && isNamedExported(parent, exportedNames));
     return {
         target: isExportedDeclaration(declaration) && declaration.parent ? declaration.parent : declaration,
         isUnexportedHelper: !exported,

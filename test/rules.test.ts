@@ -1,7 +1,6 @@
 import * as tsParser from '@typescript-eslint/parser';
 import {
     Linter,
-    type SourceCode,
 } from 'eslint';
 
 import {
@@ -10,10 +9,6 @@ import {
 import {
     maxLintPlugin,
 } from '../src/rules';
-import {
-    type AstNode,
-    countFunctionCodeLines,
-} from '../src/rules/ast';
 import {
     DEFAULT_TSCONFIG,
     JEST_SHIM_DTS,
@@ -198,8 +193,28 @@ describe('max-lint/max-comment-ratio', () => {
             '}',
         ].join('\n');
 
+        const jsxAdjacentCode = [
+            'export function View(): unknown {',
+            '    return (',
+            '        <div>hello',
+            ...Array.from({
+                length: 9,
+            }, (_, i) => `            {/* jsx note ${i} */}{/* second ${i} */}`),
+            '            <span>hi</span>',
+            '            <span>two</span>',
+            '            <span>three</span>',
+            '            <span>four</span>',
+            '            <span>five</span>',
+            '            <span>six</span>',
+            '            <span>seven</span>',
+            '        </div>',
+            '    );',
+            '}',
+        ].join('\n');
+
         expect(lintRule('max-lint/max-comment-ratio', blockCode)).toHaveLength(1);
         expect(lintRule('max-lint/max-comment-ratio', jsxCode, 'src/view.tsx')).toHaveLength(1);
+        expect(lintRule('max-lint/max-comment-ratio', jsxAdjacentCode, 'src/view.tsx')).toHaveLength(1);
     });
 });
 
@@ -229,7 +244,7 @@ describe('max-lint/max-function-lines', () => {
         expect(arrowMessages).toHaveLength(1);
     });
 
-    it('exempts 60-line functions, comments, blanks, JSX comments, nested scopes, and empty bodies', () => {
+    it('exempts 60-line functions, comments, blanks, JSX comments, and nested scopes', () => {
         const exact60 = makeLongFunction(58);
         const withNested = [
             'export function outer(): number {',
@@ -255,10 +270,10 @@ describe('max-lint/max-function-lines', () => {
         const jsxWithComments = [
             'export function View(): unknown {',
             '    return (',
-            '        <div>',
+            '        <div>hello',
             ...Array.from({
                 length: 25,
-            }, (_, i) => `            {/* jsx note ${i} */}`),
+            }, (_, i) => `            {/* jsx note ${i} */}{/* extra ${i} */}`),
             ...Array.from({
                 length: 40,
             }, (_, i) => `            <span>${i}</span>`),
@@ -266,13 +281,19 @@ describe('max-lint/max-function-lines', () => {
             '    );',
             '}',
         ].join('\n');
+        const adjacentNested = [
+            'export function outer(): number {',
+            '    let total = 0;',
+            ...makeStatements(58),
+            '    function a(): number { return 1; }function b(): number { return 2; }',
+            '    return total + a() + b();',
+            '}',
+        ].join('\n');
 
         expect(lintRule('max-lint/max-function-lines', exact60)).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', withNested)).toHaveLength(0);
         expect(lintRule('max-lint/max-function-lines', jsxWithComments, 'src/view.tsx')).toHaveLength(0);
-        expect(countFunctionCodeLines({} as SourceCode, {
-            body: null,
-        } as AstNode)).toBe(0);
+        expect(lintRule('max-lint/max-function-lines', adjacentNested)).toHaveLength(0);
     });
 });
 
@@ -434,6 +455,56 @@ describe('max-lint/max-jsdoc-prose', () => {
             'export const out = b(1);',
         ].join('\n');
 
+        const shadowedExports = [
+            'function name(): number { return 1; }',
+            'class Cls {',
+            '    public run(): number { return 1; }',
+            '}',
+            'const Expr = class {',
+            '    public run(): number { return 1; }',
+            '};',
+            'export function outer(): number {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    function name(): number { return 2; }',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    const inner = (): number => 3;',
+            '    class Cls {',
+            '        /**',
+            '         * First line.',
+            '         * Second line.',
+            '         */',
+            '        public run(): number { return 4; }',
+            '    }',
+            '    const Expr = class {',
+            '        /**',
+            '         * First line.',
+            '         * Second line.',
+            '         */',
+            '        public run(): number { return 5; }',
+            '    };',
+            '    return name() + inner() + new Cls().run() + new Expr().run();',
+            '}',
+            'export { name, Cls, Expr };',
+        ].join('\n');
+        const shadowedArrow = [
+            'const fn = (): number => 1;',
+            'export function outer(): number {',
+            '    /**',
+            '     * First line.',
+            '     * Second line.',
+            '     */',
+            '    const fn = (): number => 2;',
+            '    return fn();',
+            '}',
+            'export { fn };',
+        ].join('\n');
+
         expect(lintRule('max-lint/max-jsdoc-prose', helperTooVerbose)[0].messageId).toBe('longerThanBody');
         expect(lintRule('max-lint/max-jsdoc-prose', arrowTooVerbose)[0].messageId).toBe('longerThanBody');
         const methodMessages = lintRule('max-lint/max-jsdoc-prose', privateMethodTooVerbose);
@@ -443,6 +514,8 @@ describe('max-lint/max-jsdoc-prose', () => {
         expect(lintRule('max-lint/max-jsdoc-prose', overloadsAndDeclare)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', separatedHeader)).toHaveLength(0);
         expect(lintRule('max-lint/max-jsdoc-prose', secondDeclarator)).toHaveLength(0);
+        expect(lintRule('max-lint/max-jsdoc-prose', shadowedExports)).toHaveLength(4);
+        expect(lintRule('max-lint/max-jsdoc-prose', shadowedArrow)).toHaveLength(1);
     });
 
     it('checks default exports, class arrow fields, and object literal methods/properties', () => {

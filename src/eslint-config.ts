@@ -296,25 +296,6 @@ const BASE_LANGUAGE_OPTIONS = {
     sourceType: 'module' as const,
 };
 
-const TS_PARSER_OPTIONS_BASE = {
-    ...BASE_LANGUAGE_OPTIONS,
-    disallowAutomaticSingleRunInference: true,
-};
-
-const REACT_ECMA_FEATURES = {
-    jsx: true,
-};
-
-const STATIC_TS_PLUGINS: Record<string, ESLint.Plugin> = {
-    '@typescript-eslint': tsPlugin as unknown as ESLint.Plugin,
-    'import-x': importX as unknown as ESLint.Plugin,
-    'max-lint': maxLintPlugin,
-};
-
-const TEST_PLUGINS: Record<string, ESLint.Plugin> = {
-    jest: jestPlugin as unknown as ESLint.Plugin,
-};
-
 const BASE_IMPORT_ORDER_OPTIONS = {
     'newlines-between': 'always',
     groups: IMPORT_ORDER_GROUPS,
@@ -326,12 +307,6 @@ const REACT_IMPORT_ORDER_OPTIONS = {
     pathGroupsExcludedImportTypes: [
         'builtin',
     ],
-};
-
-const TS_RULES_BASE: Linter.RulesRecord = {
-    ...TS_CORE_RULES,
-    ...MAX_LINT_RULES,
-    ...JSDOC_RULES,
 };
 
 const BASE_CONFIG_BY_PRESET: Record<MaxLintConfig['preset'], Linter.Config> = {
@@ -358,7 +333,9 @@ const BASE_CONFIG_BY_PRESET: Record<MaxLintConfig['preset'], Linter.Config> = {
 
 const TEST_CONFIG_STATIC: Linter.Config = {
     files: TEST_FILES,
-    plugins: TEST_PLUGINS,
+    plugins: {
+        jest: jestPlugin as unknown as ESLint.Plugin,
+    },
 };
 
 const TEST_LANGUAGE_OPTIONS_BY_PRESET: Record<MaxLintConfig['preset'], Linter.LanguageOptions> = {
@@ -377,10 +354,6 @@ const TEST_LANGUAGE_OPTIONS_BY_PRESET: Record<MaxLintConfig['preset'], Linter.La
     },
 };
 
-const REACT_STATIC_PLUGINS: Record<string, ESLint.Plugin> = {
-    'react-hooks': reactHooks as unknown as ESLint.Plugin,
-};
-
 function buildTypeScriptConfig(
     tsconfigPath: string,
     cwd: string,
@@ -396,16 +369,21 @@ function buildTypeScriptConfig(
         languageOptions: {
             parser: tsParser,
             parserOptions: {
-                ...TS_PARSER_OPTIONS_BASE,
+                ...BASE_LANGUAGE_OPTIONS,
+                disallowAutomaticSingleRunInference: true,
                 project: tsconfigPath,
                 tsconfigRootDir: cwd,
                 ...(isReact ? {
-                    ecmaFeatures: REACT_ECMA_FEATURES,
+                    ecmaFeatures: {
+                        jsx: true,
+                    },
                 } : {}),
             },
         },
         plugins: {
-            ...STATIC_TS_PLUGINS,
+            '@typescript-eslint': tsPlugin as unknown as ESLint.Plugin,
+            'import-x': importX as unknown as ESLint.Plugin,
+            'max-lint': maxLintPlugin,
             jsdoc: jsdocPlugin,
         },
         settings: {
@@ -415,7 +393,9 @@ function buildTypeScriptConfig(
             ],
         },
         rules: {
-            ...TS_RULES_BASE,
+            ...TS_CORE_RULES,
+            ...MAX_LINT_RULES,
+            ...JSDOC_RULES,
             'import-x/order': [
                 'error',
                 isReact ? REACT_IMPORT_ORDER_OPTIONS : BASE_IMPORT_ORDER_OPTIONS,
@@ -455,7 +435,7 @@ export async function buildEslintConfig(
         configs.push({
             files: TS_FILES,
             plugins: {
-                ...REACT_STATIC_PLUGINS,
+                'react-hooks': reactHooks as unknown as ESLint.Plugin,
                 '@eslint-react': eslintReact,
             },
             rules: {

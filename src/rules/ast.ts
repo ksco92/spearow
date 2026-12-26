@@ -105,14 +105,20 @@ export function collectCodeLines(
     let rangeIndex = 0;
 
     for (const token of tokens) {
-        if ((token.type as string) === 'JSXText' && token.value.trim().length === 0) {
+        if ((token.type as string) === 'JSXText') {
+            const parts = token.value.split(/\r?\n/);
+            for (let i = 0; i < parts.length; i += 1) {
+                if (parts[i].trim().length > 0) {
+                    lines.add(token.loc.start.line + i);
+                }
+            }
             continue;
         }
         const [
             tokenStart,
             tokenEnd,
         ] = token.range;
-        while (rangeIndex < excludedRanges.length && excludedRanges[rangeIndex][1] < tokenStart) {
+        while (rangeIndex < excludedRanges.length && excludedRanges[rangeIndex][1] <= tokenStart) {
             rangeIndex += 1;
         }
         if (
@@ -140,9 +146,6 @@ export function collectCodeLines(
  * @returns Number of code lines inside the function body.
  */
 export function countFunctionCodeLines(sourceCode: SourceCode, fnNode: AstNode): number {
-    if (!fnNode.body) {
-        return 0;
-    }
     const body = fnNode.body as AstNode;
     const excludedRanges: [number, number][] = [];
     collectExcludedRanges(sourceCode, body, excludedRanges, true);
@@ -232,14 +235,9 @@ export function getCommentProseLines(comment: CommentLike): number[] {
         if (text.length === 0 || STARS_ONLY_PATTERN.test(text)) {
             continue;
         }
-        if (isJsDoc) {
-            if (JSDOC_TAG_PATTERN.test(text)) {
-                inTag = true;
-                continue;
-            }
-            if (inTag) {
-                continue;
-            }
+        if (isJsDoc && (inTag || JSDOC_TAG_PATTERN.test(text))) {
+            inTag = true;
+            continue;
         }
         lines.push(startLine + i);
     }
